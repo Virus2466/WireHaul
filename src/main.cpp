@@ -26,8 +26,10 @@ void tryPeers(const wirehaul::AnnounceResult& r, const wirehaul::MetaInfo& m, co
 			std::cout << p.ip << ':' << p.port << " ok, has "
 				<< wirehaul::countPieces(s.bitfield, m.pieceHashes.size())
 				<< " of " << m.pieceHashes.size() << " pieces\n";
-			for (auto id : s.messageIds) std::cout << "  got: " << wirehaul::messageName(id) << '\n';
-			return;   // one working peer is enough for now
+
+			auto data = wirehaul::downloadPiece(p, m, myId, 0);
+			std::cout << "  piece 0 downloaded: " << data.size() << " bytes, SHA-1 matches\n";
+			return;   // one verified piece is enough for now
 		}
 		catch (const std::exception& e) {
 			std::cout << p.ip << ':' << p.port << " failed: " << e.what() << '\n';

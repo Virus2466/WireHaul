@@ -12,7 +12,7 @@
 namespace wirehaul {
 	struct Peer {
 		std::string ip;
-		uint64_t port;
+		uint16_t port;
 	};
 
 	struct AnnounceResult {

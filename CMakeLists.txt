@@ -37,7 +37,7 @@ target_include_directories(sha1_tests PRIVATE include)
 add_test(NAME sha1 COMMAND sha1_tests)
 
 
-add_executable(peerwire_tests tests/peerwire_tests.cpp src/PeerWire.cpp)
+add_executable(peerwire_tests tests/peerwire_tests.cpp src/PeerWire.cpp src/Sha1.cpp)
 target_include_directories(peerwire_tests PRIVATE include)
 target_link_libraries(peerwire_tests PRIVATE asio::asio)
 target_compile_definitions(peerwire_tests PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)

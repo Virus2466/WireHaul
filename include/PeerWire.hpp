@@ -44,5 +44,9 @@ namespace wirehaul {
 	PeerSessionResult runPeerSession(const Peer& peer, const MetaInfo& m, const PeerId& myId);
 
 	
+	// downloads the whole piece from one peer and checks with SHA-1.
+	std::vector<uint8_t> downloadPiece(const Peer& peer, const MetaInfo& m, const PeerId& myId, uint32_t pieceIndex);
+
+
 
 } // namespace wirehaul
