@@ -1,0 +1,146 @@
+#include<algorithm>
+#include<fstream>
+#include<stdexcept>
+#include<string>
+
+
+#include "Storage.hpp"
+
+
+namespace fs = std::filesystem;
+
+
+namespace wirehaul{
+
+	namespace {
+		fs::path pathFromUtf8(const std::string& s) {
+			return fs::path(std::u8string(s.begin(), s.end()));
+		}
+
+		void wrireAt(const fs::path& path, uint64_t offset, const uint8_t* data, uint64_t length) {
+			std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
+			if (!f) {
+				throw std::runtime_error("cannot open file for writing: " + path.string());
+			}
+			f.seekp(static_cast<std::streamoff>(offset));
+			f.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(length));
+			f.flush();
+			if (!f) {
+				throw std::runtime_error("write failed: " + path.string());
+			}
+
+		}
+
+		void readAt(const fs::path& path, uint64_t offset, uint8_t* out, uint64_t length) {
+			std::ifstream f(path, std::ios::binary);
+			if (!f) {
+				throw std::runtime_error("cannot open file for reading: " + path.string());
+			}
+			f.seekg(static_cast<std::streamoff>(offset));
+			f.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(length));
+			if (static_cast<uint64_t>(f.gcount()) != length) {
+				throw std::runtime_error("read failed: " + path.string());
+			}
+
+		}
+
+	} // inner namespace
+
+	
+	std::vector<FileSpan> splitIntoFileSpans(const std::vector<FileEntry>& files, uint64_t start, uint64_t length) {
+		
+		std::vector<FileSpan> spans;
+		uint64_t end = start + length;
+		uint64_t fileStart = 0;
+		for (size_t i = 0; i < files.size() && fileStart < end; ++i) {
+			uint64_t fileEnd = fileStart + files[i].length;
+			uint64_t from = std::max(start, fileStart);
+			uint64_t to = std::min(end, fileEnd);
+			if (from < to) {
+				spans.push_back({ i , from - fileStart , from - start , to - from });
+			}
+			fileStart = fileEnd;
+
+		}
+			
+		return spans;	
+	}
+
+
+	
+
+	std::filesystem::path Storage::fullPath(const FileEntry& f) const {
+		fs::path full = (root_ / pathFromUtf8(f.path)).lexically_normal();
+		fs::path rel = full.lexically_relative(root_);
+		if (rel.empty() || *rel.begin() == "..") {
+			throw std::runtime_error("file path leaves the download folder: " + f.path);
+		}
+
+		return full;
+
+	}
+
+	Storage::Storage(const MetaInfo& m, const std::filesystem::path& downloadDir)
+		: files_(m.files) , pieceLength_(m.pieceLength) , totalLength_(m.totalLength),
+	      root_(fs::absolute(downloadDir).lexically_normal())
+	{
+		if (pieceLength_ == 0) {
+			throw std::runtime_error("piece length is zero");
+		}
+		fs::create_directories(root_);
+
+
+		for (const auto& f : files_) {
+			fs::path full = fullPath(f);
+			fs::create_directories(full.parent_path());
+			if (!fs::exists(full)) {
+				std::ofstream create(full, std::ios::binary);
+				if (!create) {
+					throw std::runtime_error("cannot create file: " + full.string());
+				}
+			}
+			if (fs::file_size(full) != f.length) {
+				fs::resize_file(full, f.length);
+			}
+		}
+	}
+
+	
+
+
+	uint64_t Storage::pieceSize(uint32_t pieceIndex) const {
+		
+		uint64_t start = uint64_t(pieceIndex) * pieceLength_;
+		if (start >= totalLength_) {
+			throw std::runtime_error("no such piece");
+
+		}
+		return std::min(pieceLength_, totalLength_ - start);
+
+	}
+
+	void Storage::writePiece(uint32_t pieceIndex, std::span<const uint8_t> data) {
+		
+		if (data.size() != pieceSize(pieceIndex)) {
+			throw std::runtime_error("piece has wrong size");
+		}
+		uint64_t start = uint64_t(pieceIndex) * pieceLength_;
+		for (const auto& s : splitIntoFileSpans(files_, start, data.size())) {
+			wrireAt(fullPath(files_[s.fileIndex]), s.offsetInFile, data.data() + s.offsetInPiece, s.length);
+		}
+
+	}
+
+	std::vector<uint8_t> Storage::readPiece(uint32_t pieceIndex) const {
+		uint64_t size = pieceSize(pieceIndex);
+		std::vector<uint8_t> out(size);
+		uint64_t start = uint64_t(pieceIndex) * pieceLength_;
+		for (const auto& s : splitIntoFileSpans(files_, start, size)) {
+			readAt(fullPath(files_[s.fileIndex]), s.offsetInFile, out.data() +  s.offsetInPiece , s.length);
+		}
+		return out;
+
+	}
+
+
+} // namespace wirehaul

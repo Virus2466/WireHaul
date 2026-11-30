@@ -21,6 +21,7 @@ add_executable(wirehaul
     src/Metainfo.cpp
     src/Tracker.cpp
     src/PeerWire.cpp
+    src/Storage.cpp
 )
 target_include_directories(wirehaul PRIVATE include)
 target_link_libraries(wirehaul PRIVATE CURL::libcurl asio::asio)
