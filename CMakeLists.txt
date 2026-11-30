@@ -38,8 +38,13 @@ target_include_directories(sha1_tests PRIVATE include)
 add_test(NAME sha1 COMMAND sha1_tests)
 
 
-add_executable(peerwire_tests tests/peerwire_tests.cpp src/PeerWire.cpp src/Sha1.cpp)
+add_executable(peerwire_tests tests/peerwire_tests.cpp src/PeerWire.cpp src/Sha1.cpp src/Storage.cpp) 
 target_include_directories(peerwire_tests PRIVATE include)
 target_link_libraries(peerwire_tests PRIVATE asio::asio)
 target_compile_definitions(peerwire_tests PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
 add_test(NAME peerwire COMMAND peerwire_tests)
+
+
+add_executable(storage_tests tests/storage_tests.cpp src/Storage.cpp)
+target_include_directories(storage_tests PRIVATE include)
+add_test(NAME storage COMMAND storage_tests)

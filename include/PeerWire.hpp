@@ -4,13 +4,16 @@
 #include<optional>
 #include<cstdint>
 #include<vector>
+#include<functional>
 
 
 #include "Metainfo.hpp"
 #include "Tracker.hpp" // for (ip + port)
+#include "Storage.hpp"
 
 
 namespace wirehaul {
+
 	using PeerId = std::array<uint8_t, 20>;
 
 	constexpr size_t HandshakeSize = 68;
@@ -46,6 +49,10 @@ namespace wirehaul {
 	
 	// downloads the whole piece from one peer and checks with SHA-1.
 	std::vector<uint8_t> downloadPiece(const Peer& peer, const MetaInfo& m, const PeerId& myId, uint32_t pieceIndex);
+
+	using ProgressFn = std::function<void(uint32_t pieceIndex, size_t piecesDone, size_t piecesTotal)>;
+	
+	size_t downloadFromPeer(const Peer& peer, const MetaInfo& m, const PeerId& myId, Storage& storage, std::vector<bool>& have, const ProgressFn& progress);
 
 
 

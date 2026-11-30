@@ -18,6 +18,9 @@ namespace wirehaul {
 
 		constexpr char kProtocol[] = "BitTorrent protocol"; // part of every message
 		constexpr int kSecondsPerPeer = 10;
+		constexpr int kSecondsIdle = 30;
+		constexpr int kMaxHashFailures = 3;
+		constexpr int kMaxChokesPerPiece = 5;
 		constexpr int kSecondsPerPiece = 60;
 		constexpr int kMaxMessagesToRead = 10;
 		constexpr uint32_t kBlockSize = 16 * 1024;
@@ -27,9 +30,6 @@ namespace wirehaul {
 
 		// MSG IDS
 		constexpr uint8_t kChoke = 0, kUnchoke = 1, kInterested = 2, kBitfield = 5, kRequest = 6, Kpiece = 7;
-
-
-
 
 		// turns 4-bytes(big-endian as sent to the network)into normal number
 		uint32_t readU32(const uint8_t* p) {
@@ -152,80 +152,185 @@ namespace wirehaul {
 		}
 
 
+		awaitable<void>waitForUnchoke(tcp::socket& sock, asio::steady_timer& watchdog, size_t expectedBitfieldBytes, std::vector<uint8_t>& bitfield) {
+
+			for (;;) {
+				Message msg = co_await readMessage(sock);
+				startWatchdog(watchdog, sock, kSecondsIdle);
+				if (msg.keepAlive) { continue; }
+				if (msg.id == kBitfield) {
+					if (msg.payload.size() != expectedBitfieldBytes) {
+						throw std::runtime_error("peer sent a bitfield with the wrong size");
+					}
+					bitfield = std::move(msg.payload);
+				}
+				else if (msg.id == kUnchoke) {
+					co_return;
+				}
+			}
+
+
+		}
+
+		// this connects, says hello, says "interested", and waits until the peer unchokes us.
+		// Gives back the peer's bitfield (empty if it never sent one)
+		awaitable<std::vector<uint8_t>> openSession(tcp::socket& sock, asio::steady_timer& watchdog, const Peer& peer,
+			const MetaInfo& m, const PeerId& myId, std::string& stage) {
+			stage = "connecting";
+			startWatchdog(watchdog, sock, kSecondsIdle);
+			co_await connectAndHello(sock, peer, m, myId);
+
+			stage = "waiting for the peer to unchoke us";
+			co_await sendMessage(sock, kInterested);
+			std::vector<uint8_t> bitfield;
+			co_await waitForUnchoke(sock, watchdog, (m.pieceHashes.size() + 7) / 8, bitfield);
+			co_return bitfield;
+		}
+
+		awaitable<std::optional<std::vector<uint8_t>>> fetchPieceOn(tcp::socket& sock, asio::steady_timer& watchdog, const MetaInfo& m, uint32_t pieceIndex, std::string& stage) {
+
+			uint64_t start = uint64_t(pieceIndex) * m.pieceLength;
+			uint64_t pieceSize = std::min<uint64_t>(m.pieceLength, m.totalLength - start);
+			if (pieceSize > kMaxPieceSize) {
+				throw std::runtime_error("piece is too big");
+			}
+			size_t numBlocks = size_t((pieceSize + kBlockSize - 1) / kBlockSize);
+
+			// ask for the blocks a few at a time and collect the answers
+			std::vector<uint8_t> piece(pieceSize);
+			std::vector<bool> have(numBlocks, false);
+			size_t nextBlock = 0, received = 0;
+			int chokes = 0;
+			while (received < numBlocks) {
+				stage = "downloading piece " + std::to_string(pieceIndex) + " (" + std::to_string(received) + " of " + std::to_string(numBlocks) + " blocks received)";
+
+				while (nextBlock < numBlocks && nextBlock - received < kRequestsInFlight) {
+					uint32_t reqBegin = uint32_t(nextBlock * kBlockSize);
+					uint32_t reqLength = uint32_t(std::min<uint64_t>(kBlockSize, pieceSize - reqBegin));
+					std::vector<uint8_t> req(12);
+					writeU32(req.data(), pieceIndex);
+					writeU32(req.data() + 4, reqBegin);
+					writeU32(req.data() + 8 , reqLength);
+					co_await sendMessage(sock, kRequest, req);
+					++nextBlock;
+				}
+
+				Message msg = co_await readMessage(sock);
+				startWatchdog(watchdog, sock, kSecondsIdle);
+				if (msg.keepAlive) { continue; }
+
+				if (msg.id == kChoke) {
+					if (++chokes > kMaxChokesPerPiece) {
+						throw std::runtime_error("peer keeps choking us");
+					}
+					std::vector<uint8_t> ignored;
+					co_await waitForUnchoke(sock, watchdog, (m.pieceHashes.size() + 7) / 8, ignored);
+					std::fill(have.begin(), have.end(), false);
+					nextBlock = received = 0;
+					continue;
+				}
+				if (msg.id != Kpiece) { continue; }
+
+				if (msg.payload.size() < 8) throw std::runtime_error("bad piece message");
+				uint32_t idx = readU32(msg.payload.data());
+				uint32_t begin = readU32(msg.payload.data() + 4);
+				size_t dataLen = msg.payload.size() - 8;
+				if (idx != pieceIndex || begin % kBlockSize != 0) throw std::runtime_error("peer sent a block we did not ask for");
+
+				size_t block = begin / kBlockSize;
+				if (block >= nextBlock || have[block]) throw std::runtime_error("peer sent a block we did not ask for");
+				if (dataLen != std::min<uint64_t>(kBlockSize, pieceSize - begin)) throw std::runtime_error("block has the wrong size");
+
+				std::memcpy(piece.data() + begin, msg.payload.data() + 8, dataLen);
+				have[block] = true;
+				++received;
+				
+			}
+
+			stage = "checking the SHA-1 hash of piece " + std::to_string(pieceIndex);
+			if (sha1(std::span<const uint8_t>(piece)) != m.pieceHashes[pieceIndex]) {
+				co_return std::nullopt;
+			}
+			co_return piece;
+
+		}
+
+
+		awaitable<std::vector<uint8_t>> fetchPiece(const Peer& peer, const MetaInfo& m, const PeerId& myId, uint32_t pieceIndex) {
+			if (pieceIndex >= m.pieceHashes.size()) throw std::runtime_error("no such piece");
+
+			auto ex = co_await asio::this_coro::executor;
+			tcp::socket sock(ex);
+			asio::steady_timer watchdog(ex);
+
+			std::string stage = "connecting";   // remembers what we were doing, so errors can say where they happened
+			try {
+				auto bitfield = co_await openSession(sock, watchdog, peer, m, myId, stage);
+				bool peerSaysNo = !bitfield.empty() && !(bitfield[pieceIndex / 8] & (0x80 >> (pieceIndex % 8)));
+				if (peerSaysNo) throw std::runtime_error("peer does not have this piece");
+
+				auto piece = co_await fetchPieceOn(sock, watchdog, m, pieceIndex, stage);
+				if (!piece) throw std::runtime_error("piece failed the SHA-1 check");
+				watchdog.cancel();
+				co_return std::move(*piece);
+			}
+			catch (const std::exception& e) {
+				throw std::runtime_error(std::string(e.what()) + " [while " + stage + "]");
+			}
+		}
+
+
+
+		awaitable<size_t> downloadAll(const Peer& peer, const MetaInfo& m, const PeerId& myId, Storage& storage, std::vector<bool>& have, const ProgressFn& progress) {
+			if (have.size() != m.pieceHashes.size()) {
+				throw std::runtime_error("'have' list has the wrong size");
+			}
+
+			auto ex = co_await asio::this_coro::executor;
+			tcp::socket sock(ex);
+			asio::steady_timer watchdog(ex);
+
+			std::string stage = "connecting";
+			size_t downloaded = 0;
+			try {
+				auto bitfield = co_await openSession(sock, watchdog, peer, m, myId, stage);
+				auto peerHas = [&](size_t i) { return i / 8 < bitfield.size() && (bitfield[i / 8] & (0x80 >> (i % 8))); };
+
+				size_t haveCount = size_t(std::count(have.begin(), have.end(), true));
+				for (uint32_t i = 0; i < have.size(); ++i) {
+					if (have[i] || !peerHas(i)) continue;       // we already have it, or this peer does not
+
+					for (int attempt = 1;; ++attempt) {
+						auto piece = co_await fetchPieceOn(sock, watchdog, m, i, stage);
+						if (piece) {
+							storage.writePiece(i, *piece);
+							have[i] = true;
+							++haveCount;
+							++downloaded;
+							if (progress) {
+								progress(i, haveCount, have.size());
+							}
+							break;
+						}
+						if (attempt >= kMaxHashFailures) throw std::runtime_error("peer keeps sending bad data");   // try the piece again, then give up on this peer
+					}
+				}
+				watchdog.cancel();
+				co_return downloaded;
+			}
+			catch (const std::exception& e) {
+				throw std::runtime_error(std::string(e.what()) + " [while " + stage + "]");
+
+			}
+		}
+
+
+
+
 	} // inner namespace
 	
 
-	awaitable<std::vector<uint8_t>> fetchPiece(const Peer& peer, const MetaInfo& m, const PeerId& myId, uint32_t pieceIndex) {
-		if (pieceIndex >= m.pieceHashes.size()) throw std::runtime_error("no such piece");
-
-		// how big is this piece? (the last piece of a torrent can be smaller)
-		uint64_t start = uint64_t(pieceIndex) * m.pieceLength;
-		uint64_t pieceSize = std::min<uint64_t>(m.pieceLength, m.totalLength - start);
-		if (pieceSize > kMaxPieceSize) throw std::runtime_error("piece is too big");
-		size_t numBlocks = size_t((pieceSize + kBlockSize - 1) / kBlockSize);
-
-		auto ex = co_await asio::this_coro::executor;
-		tcp::socket sock(ex);
-		asio::steady_timer watchdog(ex);
-		startWatchdog(watchdog, sock, kSecondsPerPiece);
-
-		// step 1: connect and say hello
-		co_await connectAndHello(sock, peer, m, myId);
-
-		// step 2: say we want data, then wait until the peer says "unchoke" (= ok, you may ask)
-		co_await sendMessage(sock, kInterested);
-		bool unchoked = false;
-		while (!unchoked) {
-			Message msg = co_await readMessage(sock);
-			unchoked = !msg.keepAlive && msg.id == kUnchoke;
-		}
-
-		// step 3: ask for the blocks a few at a time, and collect the answers
-		std::vector<uint8_t> piece(pieceSize);
-		std::vector<bool> have(numBlocks, false);
-		size_t nextBlock = 0, received = 0;
-		while (received < numBlocks) {
-			// send requests until 8 are waiting for an answer
-			while (nextBlock < numBlocks && nextBlock - received < kRequestsInFlight) {
-				uint32_t reqBegin = uint32_t(nextBlock * kBlockSize);
-				uint32_t reqLength = uint32_t(std::min<uint64_t>(kBlockSize, pieceSize - reqBegin));
-				std::vector<uint8_t> req(12);
-				writeU32(req.data(), pieceIndex);
-				writeU32(req.data() + 4, reqBegin);
-				writeU32(req.data() + 8, reqLength);
-				co_await sendMessage(sock, kRequest, req);
-				++nextBlock;
-			}
-
-			// read the next message from the peer
-			Message msg = co_await readMessage(sock);
-			if (msg.keepAlive) continue;
-			if (msg.id == kChoke) throw std::runtime_error("peer stopped sending (it choked us)");
-			if (msg.id != Kpiece) continue;          // ignore other messages, like "have"
-
-			// a piece message is: piece number (4 bytes) + start position (4 bytes) + the data
-			if (msg.payload.size() < 8) throw std::runtime_error("bad piece message");
-			uint32_t idx = readU32(msg.payload.data());
-			uint32_t begin = readU32(msg.payload.data() + 4);
-			size_t dataLen = msg.payload.size() - 8;
-			if (idx != pieceIndex || begin % kBlockSize != 0) throw std::runtime_error("peer sent a block we did not ask for");
-
-			size_t block = begin / kBlockSize;
-			if (block >= nextBlock || have[block]) throw std::runtime_error("peer sent a block we did not ask for");
-			if (dataLen != std::min<uint64_t>(kBlockSize, pieceSize - begin)) throw std::runtime_error("block has the wrong size");
-
-			std::memcpy(piece.data() + begin, msg.payload.data() + 8, dataLen);
-			have[block] = true;
-			++received;
-		}
-
-		// step 4: check the piece against the hash from the torrent file
-		if (sha1(std::span<const uint8_t>(piece)) != m.pieceHashes[pieceIndex])
-			throw std::runtime_error("piece failed the SHA-1 check");
-
-		watchdog.cancel();
-		co_return piece;
-	}
+	
 
 
 
@@ -311,7 +416,21 @@ namespace wirehaul {
 		
 	}
 
+	size_t downloadFromPeer(const Peer& peer, const MetaInfo& m, const PeerId& myId, Storage& storage, std::vector<bool>& have, const ProgressFn& progress)
+	{
+		asio::io_context ctx;
+		size_t downloaded = 0;
+		std::exception_ptr error;
+		
+		asio::co_spawn(ctx, downloadAll(peer, m, myId, storage, have, progress)),
+			[&](std::exception_ptr e, size_t n) { error = e; downloaded = n;};
+		ctx.run();
 
+		if (error) {
+			std::rethrow_exception(error);
+		}
+		return downloaded;
+	}
 
 
 } // namespace wirehaul

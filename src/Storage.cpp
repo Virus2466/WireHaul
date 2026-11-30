@@ -89,6 +89,18 @@ namespace wirehaul{
 		}
 		fs::create_directories(root_);
 
+		// make sure there is enough free disk space for the parts that are not on disk yet
+		uint64_t needed = 0;
+		for (const auto& f : files_) {
+			fs::path full = fullPath(f);
+			uint64_t existing = fs::exists(full) ? fs::file_size(full) : 0;
+			if (f.length > existing) needed += f.length - existing;
+		}
+		uint64_t freeBytes = fs::space(root_).available;
+		if (needed > freeBytes)
+			throw std::runtime_error("not enough free disk space: need " + std::to_string(needed / (1024 * 1024)) +
+				" MB, only " + std::to_string(freeBytes / (1024 * 1024)) + " MB free");
+
 
 		for (const auto& f : files_) {
 			fs::path full = fullPath(f);
