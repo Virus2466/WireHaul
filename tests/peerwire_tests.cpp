@@ -286,7 +286,7 @@ namespace {
 	}
 
 	void testDownloadFromPeer(const MetaInfo& t) {
-		FakeOptions all; all.bitfieldByte = 0xFF;
+		FakeOptions all; all.bitfieldByte = 0xC0;
 
 		// download all pieces
 		auto r1 = runDownloadCase(t, all, { false, false });
@@ -309,6 +309,12 @@ namespace {
 		FakeOptions empty; empty.bitfieldByte = 0x00;
 		auto r4 = runDownloadCase(t, empty, { false, false });
 		CHECK(r4.error.find("peer has nothing we need (it has 0 of 2 pieces)") != std::string::npos);
+
+
+		// a bitfield with unused bits set (0xFF for only 2 pieces) is refused
+		FakeOptions spare; spare.bitfieldByte = 0xFF;
+		auto r4a = runDownloadCase(t, spare, { false, false });
+		CHECK(r4a.error.find("unused bits are set") != std::string::npos);
 
 		// peer unchokes before sending bitfield
 		FakeOptions late = all; late.bitfieldAfterUnchoke = true;

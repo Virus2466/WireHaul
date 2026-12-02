@@ -23,6 +23,7 @@ add_executable(wirehaul
     src/PeerWire.cpp
     src/Storage.cpp
     src/Resume.cpp
+    src/Downloader.cpp
 )
 target_include_directories(wirehaul PRIVATE include)
 target_link_libraries(wirehaul PRIVATE CURL::libcurl asio::asio)

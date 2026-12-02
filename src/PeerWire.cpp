@@ -44,8 +44,12 @@ namespace wirehaul {
 				| uint32_t(p[3]);
 		}
 
-
-
+		const char* bitfieldProblem(const std::vector<uint8_t>& bitfield, size_t totalPieces) {
+			if (bitfield.size() != (totalPieces + 7) / 8) return "wrong size";
+			size_t usedInLastByte = totalPieces % 8;                      // 0 means the last byte is full
+			if (usedInLastByte != 0 && (bitfield.back() & (0xFF >> usedInLastByte))) return "unused bits are set";
+			return nullptr;
+		}
 
 
 		void writeU32(uint8_t* p, uint32_t v) {
@@ -143,16 +147,14 @@ namespace wirehaul {
 			PeerSessionResult result;
 			result.remotePeerId = co_await connectAndHello(sock, peer, m, myId);
 
-			size_t expectedBitfieldBytes = (m.pieceHashes.size() + 7) / 8;
 			for (int i = 0; i < kMaxMessagesToRead; ++i) {
 				Message msg = co_await readMessage(sock);
 				if (msg.keepAlive) continue;
 
 				result.messageIds.push_back(msg.id);
 				if (msg.id == kBitfield) {
-					if (msg.payload.size() != expectedBitfieldBytes) {
-						throw std::runtime_error("peer sent a bitfield with the wrong size");
-					}
+					if (const char* why = bitfieldProblem(msg.payload, m.pieceHashes.size()))
+						throw std::runtime_error(std::string("peer sent a bad bitfield: ") + why);
 					result.bitfield = std::move(msg.payload);
 					break;
 				}
@@ -182,9 +184,8 @@ namespace wirehaul {
 				st.choked = false;
 			}
 			else if (msg.id == kBitfield) {
-				if (msg.payload.size() != bitfieldBytes) {
-					throw std::runtime_error("peer sent a bitfield with the wrong size");
-				}
+				if (const char* why = bitfieldProblem(msg.payload, totalPieces))
+					throw std::runtime_error(std::string("peer sent a bad bitfield: ") + why);
 				st.bitfield = msg.payload;
 				st.sawBitfield = true;
 			}
