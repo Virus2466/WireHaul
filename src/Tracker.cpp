@@ -70,9 +70,9 @@ namespace wirehaul {
 
 	AnnounceResult parseAnnounceResponse(std::string_view body) {
 		auto root = decode(body);
-		auto* d = root.as<BencodeDict>();
+		auto* d = root.as<BencodeDict>();	
 		if (!d) {
-			throw ParseError("tracker reply is not dict");
+			throw ParseError("tracker reply is not a dict");
 		}
 
 		if (auto it = d->find("failure reason"); it != d->end()) {
@@ -85,6 +85,12 @@ namespace wirehaul {
 		if (auto it = d->find("interval"); it != d->end()) {
 			if (auto* n = it->second.as<BencodeInt>(); n&&* n > 0){
 				r.interval = uint32_t(std::min<BencodeInt>(*n, 86400));
+			}
+		}
+
+		if (auto it = d->find("min interval"); it != d->end()) {
+			if (auto* n = it->second.as<BencodeInt>(); n && *n > 0) {
+				r.minInterval = uint32_t(std::min<BencodeInt>(*n, 86400));
 			}
 		}
 

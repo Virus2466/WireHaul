@@ -24,6 +24,9 @@ namespace wirehaul {
 	public:
 		Storage(const MetaInfo& m, const std::filesystem::path& downloadDir);
 
+		bool hadExistingFiles() const { return hadExistingFiles_; }
+
+
 		void writePiece(uint32_t pieceIndex, std::span<const uint8_t>data);
 
 		std::vector<uint8_t> readPiece(uint32_t pieceIndex) const;
@@ -37,6 +40,7 @@ namespace wirehaul {
 		uint64_t pieceLength_;
 		uint64_t totalLength_;
 		std::filesystem::path root_;
+		bool hadExistingFiles_ = false;
 
 
 

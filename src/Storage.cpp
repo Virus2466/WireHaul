@@ -94,6 +94,7 @@ namespace wirehaul{
 		for (const auto& f : files_) {
 			fs::path full = fullPath(f);
 			uint64_t existing = fs::exists(full) ? fs::file_size(full) : 0;
+			if (existing > 0) hadExistingFiles_ = true;
 			if (f.length > existing) needed += f.length - existing;
 		}
 		uint64_t freeBytes = fs::space(root_).available;
@@ -112,7 +113,7 @@ namespace wirehaul{
 				}
 			}
 			if (fs::file_size(full) != f.length) {
-				fs::resize_file(full, f.length);
+				fs::resize_file(full, f.length);	
 			}
 		}
 	}

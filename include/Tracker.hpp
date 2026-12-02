@@ -16,9 +16,11 @@ namespace wirehaul {
 	};
 
 	struct AnnounceResult {
-		uint32_t interval; // seconds until the next announce 
+		uint32_t interval = 0; // seconds until the next announce 
+		uint32_t minInterval = 0;
 		std::vector<Peer>peers;
 	};
+
 
 	enum class AnnounceEvent {
 		None,
