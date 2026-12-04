@@ -4,6 +4,7 @@ project(Wirehaul CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 if(MSVC)
     add_compile_options(/W4 /permissive-)
@@ -61,3 +62,7 @@ add_executable(tracker_tests tests/tracker_tests.cpp src/Tracker.cpp src/Bencode
 target_include_directories(tracker_tests PRIVATE include)
 target_link_libraries(tracker_tests PRIVATE CURL::libcurl)
 add_test(NAME tracker COMMAND tracker_tests)
+
+add_executable(metainfo_tests tests/metainfo_tests.cpp src/Metainfo.cpp src/Bencode.cpp src/Sha1.cpp)
+target_include_directories(metainfo_tests PRIVATE include)
+add_test(NAME metainfo COMMAND metainfo_tests)

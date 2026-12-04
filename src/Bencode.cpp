@@ -99,7 +99,42 @@ namespace {
 				out.raw = s.substr(start, i - start);
 				return out;
 			}
+
+			
+
+
+
 		};
+
+		void encodeInto(const BencodeValue& v, std::string& out) {
+			if (auto* n = v.as<BencodeInt>()) {
+				out += 'i';
+				out += std::to_string(*n);
+				out += 'e';
+			}
+			else if (auto* s = v.as<BencodeString>()) {
+				out += std::to_string(s->size());
+				out += ':';
+				out.append(*s);
+			}
+			else if (auto* l = v.as<BencodeList>()) {
+				out += 'l';
+				for (const auto& item : *l) {
+					encodeInto(item, out);
+				}
+				out += 'e';
+			}
+			else if (auto* d = v.as<BencodeDict>()) {
+				out += 'd';
+				for (const auto& [key, item] : *d) {
+					out += std::to_string(key.size());
+					out += ':';
+					out.append(key);
+					encodeInto(item, out);
+				}
+				out += 'e';
+			}
+		}
 
 } // inside namespace
 
@@ -113,6 +148,17 @@ BencodeValue decode(std::string_view data)
 	}
 	return v;
 }
+
+std::string encode(const BencodeValue& v) {
+	
+	std::string out;
+	encodeInto(v, out);
+	return out;
+
+}
+
+
+
 
 
 } // namespace bencode::wirehaul

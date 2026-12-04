@@ -180,8 +180,7 @@ namespace wirehaul {
 		gStopRequested = true;
 	}
 
-	// this runs the whole download: checks what is already on disk, asks the trackers for peers,
-	// downloads from them and asks again later. Gives back true if every piece is on disk at the end
+	
 	bool runDownload(const MetaInfo& m, Storage& storage) {
 		std::vector<bool> have(m.pieceHashes.size(), false);
 		markPiecesAlreadyOnDisk(m, storage, have);

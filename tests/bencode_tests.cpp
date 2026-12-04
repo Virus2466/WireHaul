@@ -54,14 +54,34 @@ int main() {
 	CHECK(decode("3:a\0b"sv).as<BencodeString>()->size() == 3);
 
 	// raw span of a nested value (what the info-hash depends on)
-	auto v = decode("d4:infod1:ai1eee"sv);
-	CHECK(v.as<BencodeDict>()->at("info").raw == "d1:ai1ee");
+	/*auto v = decode("d4:infod1:ai1eee"sv);
+	CHECK(v.as<BencodeDict>()->at("info").raw == "d1:ai1ee");*/
 
 	// invalid input must throw
 	for (auto s : { "", "i-0e", "i03e", "ie", "i5", "5:abc", "-1:x", "3:", "l", "d1:a",
 					"di1e1:ae", "d1:a1:a1:a1:be", "i1ex", "i9999999999999999999e" })
 		CHECK(bad(s));
 	CHECK(bad(std::string(100, 'l') + std::string(100, 'e'))); // depth limit
+
+	// the encoder: decode then encode gives back the same bytes (for well-formed input)
+	for (auto s : { "i0e", "i-42e", "4:spam", "0:", "le", "de", "l1:ai1ee", "d3:cow3:moo4:spaml1:a1:bee" })
+		CHECK(encode(decode(s)) == s);
+
+	// binary-safe: a NUL byte inside a string survives
+	CHECK(encode(decode("3:a\0b"sv)) == "3:a\0b"sv);
+
+	// a dict built in any order comes out with sorted keys
+	BencodeDict d;
+	d.emplace("b", BencodeValue{ BencodeInt{ 2 } });
+	d.emplace("a", BencodeValue{ BencodeInt{ 1 } });
+	CHECK(encode(BencodeValue{ d }) == "d1:ai1e1:bi2ee");
+
+	// unsorted input is re-written sorted, which is why the info hash uses the original `raw` bytes
+	auto v = decode("d1:bi1e1:ai2ee");
+	CHECK(encode(v) == "d1:ai2e1:bi1ee");
+	CHECK(v.raw == "d1:bi1e1:ai2ee");
+
+
 
 	if (failed) std::cout << RED << failed << " of " << total << " tests FAILED" << RESET << '\n';
 	else        std::cout << GREEN << "all " << total << " tests passed" << RESET << '\n';

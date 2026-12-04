@@ -6,8 +6,6 @@
 
 namespace wirehaul {
 
-
-
 	size_t recheckPieces(const MetaInfo& m, const Storage& storage, std::vector<bool>& have, const RecheckProgressFn& progress)
 	{
 		size_t total = m.pieceHashes.size();

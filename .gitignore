@@ -2,6 +2,8 @@
 build/
 out/
 cmake-build-*/
+build-ninja
+.bob/
 
 # Visual Studio files
 .vs/

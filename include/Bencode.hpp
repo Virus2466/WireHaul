@@ -49,5 +49,6 @@ namespace wirehaul::bencode {
 	};
 
 	BencodeValue decode(std::string_view data);
+	std::string encode(const BencodeValue& v);
 } // namespace end
 
