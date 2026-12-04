@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <deque>
+#include <set>
 
 #include "PeerWire.hpp"
 
@@ -27,6 +29,8 @@ namespace wirehaul {
 		constexpr uint32_t kBlockSize = 16 * 1024;
 		constexpr size_t kRequestsInFlight = 8;
 		constexpr uint64_t kMaxPieceSize = 64 * 1024 * 1024;
+		const size_t kEndgamePieces = 8;
+		constexpr int kStopCheckMilliseconds = 100;
 
 		// Message IDs
 		constexpr uint8_t kChoke = 0;
@@ -299,6 +303,9 @@ namespace wirehaul {
 			co_return piece;
 		}
 
+
+
+
 		awaitable<std::vector<uint8_t>> fetchPiece(const Peer& peer, const MetaInfo& m, const PeerId& myId, uint32_t pieceIndex) {
 			if (pieceIndex >= m.pieceHashes.size()) {
 				throw std::runtime_error("no such piece");
@@ -328,71 +335,65 @@ namespace wirehaul {
 			}
 		}
 
-		awaitable<size_t> downloadAll(const Peer& peer, const MetaInfo& m, const PeerId& myId, Storage& storage,
-			std::vector<bool>& have, const ProgressFn& progress) {
-			size_t total = m.pieceHashes.size();
-			if (have.size() != total) {
-				throw std::runtime_error("'have' list has the wrong size");
+		
+		struct Swarm {
+			const MetaInfo& m;
+			const PeerId& myId;
+			Storage& storage;
+			std::vector<bool>& have;
+			const ProgressFn& progress;
+			const PeerReportFn& report;
+			const StopFn& shouldStop;
+
+			std::deque<Peer> waiting;
+			std::vector<uint8_t> inProgress;
+			size_t haveCount = 0;
+			size_t download = 0;
+			size_t workersLeft = 0;
+
+			Swarm(const MetaInfo& meta, const PeerId& id, Storage& store, std::vector<bool>& haveList, const ProgressFn& onProgress, const PeerReportFn& onReport, const StopFn& stopFn)
+				: m(meta), myId(id), storage(store), have(haveList), progress(onProgress), report(onReport), shouldStop(stopFn) {
 			}
 
-			auto ex = co_await asio::this_coro::executor;
-			tcp::socket sock(ex);
-			asio::steady_timer watchdog(ex);
-			std::string stage = "connecting";
-			size_t downloaded = 0;
+			bool wantsStop() const { return shouldStop && shouldStop(); }
 
-			try {
-				PeerState state;
-				co_await openSession(sock, watchdog, peer, m, myId, state, stage);
+			bool complete() const { return haveCount == have.size(); }
 
-				size_t haveCount = size_t(std::count(have.begin(), have.end(), true));
-				size_t cursor = 0;
+		};
 
-				while (haveCount < total) {
-					std::optional<uint32_t> next;
-					for (size_t k = 0; k < total && !next; ++k) {
-						size_t i = (cursor + k) % total;
-						if (!have[i] && peerHasPiece(state, i)) next = uint32_t(i);
-					}
 
-					if (!next) {
-						if (state.sawBitfield) break;
-						stage = "waiting for the peer's bitfield";
-						Message msg = co_await readMessage(sock);
-						startWatchdog(watchdog, sock, kSecondsIdle);
-						if (!msg.keepAlive) noteMessage(state, msg, total);
-						continue;
-					}
+		struct Claim {
+			Swarm& sw;
+			uint32_t piece;
+			Claim(Swarm& s, uint32_t p) : sw(s), piece(p) { ++sw.inProgress[piece]; }
+			~Claim() { --sw.inProgress[piece]; }
+			Claim(const Claim&) = delete;
+			Claim& operator=(const Claim&) = delete;
+		};
 
-					for (int attempt = 1;; ++attempt) {
-						auto piece = co_await fetchPieceOn(sock, watchdog, state, m, *next, stage);
-						if (piece) {
-							storage.writePiece(*next, *piece);
-							have[*next] = true;
-							++haveCount;
-							++downloaded;
-							cursor = *next + 1;
-							if (progress) progress(*next, haveCount, total);
-							break;
-						}
-						if (attempt >= kMaxHashFailures) {
-							throw std::runtime_error("peer keeps sending bad data");
-						}
-					}
+		std::optional<uint32_t>pickPiece(const Swarm& sw, const PeerState& st, size_t cursor) 
+		{
+			size_t total = sw.have.size();
+			bool endgame = total - sw.haveCount <= kEndgamePieces;
+			for (int pass = 0; pass < (endgame ? 2 : 1); ++pass) {
+				for (size_t k = 0; k < total; k++) {
+					size_t i = (cursor + k) % total;
+					if (sw.have[i] || !peerHasPiece(st, i)) { continue; }
+					if (pass == 0 && sw.inProgress[i] > 0) { continue; }
+					return uint32_t(i);
 				}
+			}
+			return std::nullopt;
 
-				if (downloaded == 0 && haveCount < total) {
-					throw std::runtime_error("peer has nothing we need (it has "
-						+ std::to_string(countPieces(state.bitfield, total))
-						+ " of " + std::to_string(total) + " pieces)");
-				}
-				watchdog.cancel();
-				co_return downloaded;
-			}
-			catch (const std::exception& e) {
-				throw std::runtime_error(std::string(e.what()) + " [while " + stage + "]");
-			}
 		}
+
+
+
+
+
+
+
+
 
 	} // inner namespace
 

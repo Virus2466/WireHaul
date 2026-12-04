@@ -5,6 +5,7 @@
 #include<cstdint>
 #include<vector>
 #include<functional>
+#include<string>
 
 
 #include "Metainfo.hpp"
@@ -35,6 +36,15 @@ namespace wirehaul {
 		std::vector<uint8_t>messageIds;
 	};
 
+
+	struct PeerReport {
+		Peer peer;
+		size_t pieces = 0;
+		std::string error;
+	};
+
+
+
 	// the first 68 bytes we send to say the first helo.
 	HandShake buildHandShake(const Sha1Digest& infoHash, const PeerId& myId);
 
@@ -51,7 +61,15 @@ namespace wirehaul {
 	std::vector<uint8_t> downloadPiece(const Peer& peer, const MetaInfo& m, const PeerId& myId, uint32_t pieceIndex);
 
 	using ProgressFn = std::function<void(uint32_t pieceIndex, size_t piecesDone, size_t piecesTotal)>;
+
+
+	using PeerReportFn = std::function<void(const PeerReport&)>;
 	
+	using StopFn = std::function<bool()>;
+
+	size_t downloadFromPeers(const std::vector<Peer>& peers, const MetaInfo& m, const PeerId& myId, Storage& storage, std::vector<bool>& have, const ProgressFn& progress, const PeerReportFn& report, const StopFn& shouldStop, size_t maxConnections);
+
+
 	size_t downloadFromPeer(const Peer& peer, const MetaInfo& m, const PeerId& myId, Storage& storage, std::vector<bool>& have, const ProgressFn& progress);
 
 
