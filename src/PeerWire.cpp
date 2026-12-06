@@ -387,8 +387,94 @@ namespace wirehaul {
 
 		}
 
+		awaitable<void> peerSession(Swarm& sw, Peer peer) {
+			auto ex = co_await asio::this_coro::executor;
+			tcp::socket sock(ex);
+			asio::steady_timer watchdog(ex);
 
 
+			PeerState state;
+			std::string stage = "connecting";
+			PeerReport result;
+			result.peer = peer;
+			size_t total = sw.have.size();
+
+			try {
+				co_await openSession(sock, watchdog, peer, sw.m, sw.myId, state, stage);
+				
+
+				size_t cursor = 0;
+				while (!sw.complete() && !sw.wantsStop()) {
+					auto next = pickPiece(sw, state, cursor);
+					if (!next) {
+						if (state.sawBitfield) break;
+						stage = "waiting for the peer's bitfield";
+						Message msg = co_await readMessage(sock);
+						startWatchdog(watchdog, sock, kSecondsIdle);
+						if (!msg.keepAlive) { noteMessage(state, msg, total); }
+						continue;
+					}
+
+					Claim claim(sw, *next);
+					cursor = *next + 1;
+					for (int attempt = 1;; ++attempt) {
+						auto piece = co_await fetchPieceOn(sock, watchdog, state, sw.m, *next, stage);
+						if (piece) {
+							if (!sw.have[*next]) {
+								sw.storage.writePiece(*next, *piece);
+								sw.have[*next] = true;
+								++sw.haveCount;
+								++sw.download;
+								++result.pieces;
+								if (sw.progress) sw.progress(*next, sw.haveCount, total);
+							}
+							break;
+						}
+						if (attempt >= kMaxHashFailures) {
+							throw std::runtime_error("peer keeps sending bad data");
+						}
+					}
+
+
+				}
+
+				if (result.pieces == 0 && !sw.complete() && !sw.wantsStop()) {
+					throw std::runtime_error("peer has nothing we need (it has " + std::to_string(countPieces(state.bitfield, total)) + " of " + std::to_string(total) + " pieces)");
+				}
+				watchdog.cancel();
+			}
+			catch (const std::exception e){
+				result.error = std::string(e.what()) + " [while " + stage + "]";
+			}
+
+			if (sw.report) {
+				try { sw.report(result); }catch(...){}
+			}
+
+		}
+
+		awaitable<void> worker(Swarm& sw) {
+			while (!sw.waiting.empty() && !sw.complete() && !sw.wantsStop()) {
+				Peer peer = sw.waiting.front();
+				sw.waiting.pop_front();
+				co_await peerSession(sw,peer);
+			}
+			--sw.workersLeft;
+		}
+
+
+		awaitable<void> stopWatcher(Swarm& sw, asio::io_context& ctx) {
+			auto ex = co_await asio::this_coro::executor;
+			asio::steady_timer timer(ex);
+			while (sw.workersLeft > 0) {
+				timer.expires_after(std::chrono::milliseconds(kStopCheckMilliseconds));
+				co_await timer.async_wait(use_awaitable);
+				if (sw.wantsStop()) {
+					ctx.stop();
+					co_return;
+				}
+			}
+		}
 
 
 
@@ -448,9 +534,46 @@ namespace wirehaul {
 		return runSync(fetchPiece(peer, m, myId, pieceIndex));
 	}
 
+
+
+
+
+	size_t downloadFromPeers(const std::vector<Peer>& peers, const MetaInfo& m, const PeerId& myId, Storage& storage, std::vector<bool>& have, const ProgressFn& progress, const PeerReportFn& report, const StopFn& shouldStop, size_t maxConnections) {
+		
+		if (have.size() != m.pieceHashes.size()) {
+			throw std::runtime_error("'have' list has the wrong size");
+		}
+
+		// (the notebook is declared before the io_context, so it is still alive when unfinished connections are cleaned up)
+		Swarm sw(m, myId, storage, have, progress, report, shouldStop);
+		std::set<std::string>seen;
+		for (const auto& p : peers) {
+			if (seen.insert(p.ip + ":" + std::to_string(p.port)).second) {
+				sw.waiting.push_back(p);
+			}
+		}
+		sw.inProgress.assign(have.size(), 0);
+		sw.haveCount = size_t(std::count(have.begin(), have.end(), true));
+
+		size_t workers = std::min(std::max<size_t>(maxConnections, 1), sw.waiting.size());
+		if (workers == 0 || sw.complete()) { return 0; }
+
+		asio::io_context ctx;
+		sw.workersLeft = workers;
+		for (size_t i = 0; i < workers; ++i) { asio::co_spawn(ctx, worker(sw), asio::detached); }
+		asio::co_spawn(ctx, stopWatcher(sw, ctx), asio::detached);
+		ctx.run();
+		return sw.download;
+
+	}
+
 	size_t downloadFromPeer(const Peer& peer, const MetaInfo& m, const PeerId& myId, Storage& storage,
 		std::vector<bool>& have, const ProgressFn& progress) {
-		return runSync(downloadAll(peer, m, myId, storage, have, progress));
+
+		PeerReport last;
+		downloadFromPeers({ peer }, m, myId, storage, have, progress, [&](const PeerReport& r) { last = r; }, nullptr, 1);
+		if (!last.error.empty()) throw std::runtime_error(last.error);
+		return last.pieces;
 	}
 
 } // namespace wirehaul

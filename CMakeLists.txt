@@ -66,3 +66,12 @@ add_test(NAME tracker COMMAND tracker_tests)
 add_executable(metainfo_tests tests/metainfo_tests.cpp src/Metainfo.cpp src/Bencode.cpp src/Sha1.cpp)
 target_include_directories(metainfo_tests PRIVATE include)
 add_test(NAME metainfo COMMAND metainfo_tests)
+
+
+add_executable(swarm_tests tests/swarm_tests.cpp src/PeerWire.cpp src/Sha1.cpp src/Storage.cpp)
+target_include_directories(swarm_tests PRIVATE include tests)
+target_link_libraries(swarm_tests PRIVATE asio::asio)
+target_compile_definitions(swarm_tests PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
+add_test(NAME swarm COMMAND swarm_tests)
+
+
