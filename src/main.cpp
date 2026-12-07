@@ -31,6 +31,7 @@ void printTorrentInfo(const wirehaul::MetaInfo& m)
 		<< "\npieces:       " << m.pieceHashes.size()
 		<< "\nfiles:        " << m.files.size()
 		<< "\ninfohash:     " << wirehaul::toHex(m.infoHash) << '\n';
+	for (const auto& t : m.trackers) std::cout << "tracker:      " << t << '\n';
 }
 
 

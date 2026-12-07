@@ -8,6 +8,7 @@
 
 #include "Bencode.hpp"
 #include "Tracker.hpp"
+#include "UdpTracker.hpp"
 
 
 // ** to-do : tidy up the functions 
@@ -126,6 +127,8 @@ namespace wirehaul {
 
 
 	AnnounceResult announce(const std::string& url, const MetaInfo& m, const AnnounceParams& p){
+		if (url.rfind("udp://", 0) == 0) return udpAnnounce(url, m, p);
+
 		static const char* const events[] = { "" , "started", "completed" , "stopped" };
 		
 		std::string full = url + (url.find('?') == std::string::npos ? '?' : '&')

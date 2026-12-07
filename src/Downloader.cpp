@@ -21,7 +21,7 @@ namespace wirehaul {
 		constexpr int kMaxRounds = 20;                
 		constexpr int kSecondsWhenNoTracker = 120;    
 		constexpr int kMaxStalledRounds = 5;
-		constexpr size_t kMaxConnections = 32;
+		constexpr size_t kMaxConnections = 80;
 
 		std::atomic<bool> gStopRequested{ false };    
 
@@ -98,10 +98,11 @@ namespace wirehaul {
 			downloadFromPeers(r.peers, m, myId, storage, have, progress, report, shouldStop, kMaxConnections);
 		}
 
-		
+	
 		std::optional<AnnounceResult> announceToAnyTracker(const MetaInfo& m, const AnnounceParams& ap, std::string& usedTracker) {
 			for (const auto& t : m.trackers) {
-				if (t.rfind("http", 0) != 0) continue;   // udp:// trackers are not supported yet
+				bool supported = t.rfind("http", 0) == 0 || t.rfind("udp://", 0) == 0;
+				if (!supported) { std::cout << t << ": skipped (not an http or udp address)\n"; continue; }
 				try {
 					auto r = announce(t, m, ap);
 					usedTracker = t;

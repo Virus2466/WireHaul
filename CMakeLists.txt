@@ -25,6 +25,7 @@ add_executable(wirehaul
     src/Storage.cpp
     src/Resume.cpp
     src/Downloader.cpp
+    src/UdpTracker.cpp
 )
 target_include_directories(wirehaul PRIVATE include)
 target_link_libraries(wirehaul PRIVATE CURL::libcurl asio::asio)
@@ -73,5 +74,13 @@ target_include_directories(swarm_tests PRIVATE include tests)
 target_link_libraries(swarm_tests PRIVATE asio::asio)
 target_compile_definitions(swarm_tests PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
 add_test(NAME swarm COMMAND swarm_tests)
+
+
+
+add_executable(udptracker_tests tests/udptracker_tests.cpp src/UdpTracker.cpp)
+target_include_directories(udptracker_tests PRIVATE include)
+target_link_libraries(udptracker_tests PRIVATE asio::asio)
+target_compile_definitions(udptracker_tests PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
+add_test(NAME udptracker COMMAND udptracker_tests)
 
 

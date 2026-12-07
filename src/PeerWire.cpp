@@ -27,7 +27,7 @@ namespace wirehaul {
 		constexpr int kMaxChokesPerPiece = 5;
 		constexpr int kMaxMessagesToRead = 10;
 		constexpr uint32_t kBlockSize = 16 * 1024;
-		constexpr size_t kRequestsInFlight = 8;
+		constexpr size_t kRequestsInFlight = 40;
 		constexpr uint64_t kMaxPieceSize = 64 * 1024 * 1024;
 		const size_t kEndgamePieces = 8;
 		constexpr int kStopCheckMilliseconds = 100;
@@ -237,7 +237,9 @@ namespace wirehaul {
 
 			std::vector<uint8_t> piece(pieceSize);
 			std::vector<bool> have(numBlocks, false);
-			size_t nextBlock = 0;
+			std::vector<bool> requested(numBlocks, false);
+			size_t scan = 0;
+			size_t inFlight = 0;
 			size_t received = 0;
 			int chokes = 0;
 
@@ -245,15 +247,21 @@ namespace wirehaul {
 				stage = "downloading piece " + std::to_string(pieceIndex) + " ("
 					+ std::to_string(received) + " of " + std::to_string(numBlocks) + " blocks received)";
 
-				while (nextBlock < numBlocks && nextBlock - received < kRequestsInFlight) {
-					uint32_t reqBegin = uint32_t(nextBlock * kBlockSize);
+				while (inFlight < kRequestsInFlight && scan < numBlocks) {
+					if (have[scan] || requested[scan]) {
+						++scan;
+						continue;
+					}
+					uint32_t reqBegin = uint32_t(scan * kBlockSize);
 					uint32_t reqLength = uint32_t(std::min<uint64_t>(kBlockSize, pieceSize - reqBegin));
 					std::array<uint8_t, 12> req{};
 					writeU32(req.data(), pieceIndex);
 					writeU32(req.data() + 4, reqBegin);
 					writeU32(req.data() + 8, reqLength);
 					co_await sendMessage(sock, kRequest, req);
-					++nextBlock;
+					requested[scan] = true;
+					++inFlight;
+					++scan;
 				}
 
 				Message msg = co_await readMessage(sock);
@@ -267,8 +275,10 @@ namespace wirehaul {
 							throw std::runtime_error("peer keeps choking us");
 						}
 						co_await waitForUnchoke(sock, watchdog, st, m.pieceHashes.size());
-						std::fill(have.begin(), have.end(), false);
-						nextBlock = received = 0;
+						// Keep already-received blocks; only re-request what's still missing.
+						std::fill(requested.begin(), requested.end(), false);
+						inFlight = 0;
+						scan = 0;
 					}
 					continue;
 				}
@@ -280,13 +290,11 @@ namespace wirehaul {
 				uint32_t begin = readU32(msg.payload.data() + 4);
 				size_t dataLen = msg.payload.size() - 8;
 
-				if (idx != pieceIndex || begin % kBlockSize != 0) {
-					throw std::runtime_error("peer sent a block we did not ask for");
-				}
+				// Ignore stale/duplicate blocks instead of dropping a working seeder.
+				if (idx != pieceIndex || begin % kBlockSize != 0) continue;
 				size_t block = begin / kBlockSize;
-				if (block >= nextBlock || have[block]) {
-					throw std::runtime_error("peer sent a block we did not ask for");
-				}
+				if (block >= numBlocks || have[block]) continue;
+
 				if (dataLen != std::min<uint64_t>(kBlockSize, pieceSize - begin)) {
 					throw std::runtime_error("block has the wrong size");
 				}
@@ -294,6 +302,10 @@ namespace wirehaul {
 				std::memcpy(piece.data() + begin, msg.payload.data() + 8, dataLen);
 				have[block] = true;
 				++received;
+				if (requested[block]) {
+					requested[block] = false;
+					--inFlight;
+				}
 			}
 
 			stage = "checking the SHA-1 hash of piece " + std::to_string(pieceIndex);
