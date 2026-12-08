@@ -1,0 +1,336 @@
+C:\Users\ C:/Users/frost-dp/Downloads/cachyos.torrentrost-dp//source//repos//WireHaul//build//Debug//wire
+name:         cachyos-desktop-linux-261123.iso
+size:         3230695424
+piece length: 4194304
+pieces:       771
+files:        1
+infohash:     05ba4acb9c40dec46421737c13ea301b4d5b55db
+tracker:      udp://fosstorrents.com:6969/announce
+tracker:      http://fosstorrents.com:6969/announce
+tracker:      udp://tracker.opentrackr.org:1337/announce
+tracker:      udp://tracker.torrent.eu.org:451/announce
+tracker:      udp://tracker-udp.gbitt.info:80/announce
+tracker:      udp://open.demonii.com:1337/announce
+tracker:      udp://open.stealth.si:80/announce
+tracker:      udp://exodus.desync.com:6969/announce
+tracker:      udp://tracker.theoks.net:6969/announce
+tracker:      udp://opentracker.io:6969/announce
+udp://fosstorrents.com:6969/announce: udp tracker did not answer (tried 3 times)
+http://fosstorrents.com:6969/announce: request failed :Connection timed out after 15002 milliseconds
+udp://tracker.opentrackr.org:1337/announce: 200 peers (200 new)
+trying 200 peers, up to 50 at a time
+pieces 1/771 (0%)   
+67.21.76.59:60400 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+154.255.29.192:1073 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+212.70.98.14:32005 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+45.161.53.175:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+104.28.241.157:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+67.21.76.62:54473 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+213.166.198.129:51413 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+54.224.182.233:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+67.21.76.59:51592 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+67.21.76.58:64201 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+146.70.126.59:57601 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+108.255.87.100:19473 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+86.104.249.248:34223 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+75.180.86.149:30961 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+42.104.228.60:39129 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+5.151.139.161:21049 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+1.55.59.70:32157 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+87.220.93.22:6881 failed: End of file [while connecting]
+
+203.12.8.15:41983 failed: End of file [while connecting]
+
+185.247.69.130:44223 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+pieces 3/771 (0%)   
+158.51.249.61:19312 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+pieces 4/771 (0%)   
+78.173.58.20:1538 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+77.118.87.10:51413 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+76.37.9.9:9991 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+46.139.101.119:60576 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+31.201.216.160:1866 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+27.227.108.94:32236 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+187.14.96.143:2192 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+187.14.81.25:60083 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+135.134.246.194:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+108.192.67.219:38193 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+98.97.107.140:62307 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+92.209.20.180:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+91.94.8.248:6940 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+149.245.85.25:36619 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+78.58.133.157:2541 failed: End of file [while connecting]
+
+142.134.195.228:23850 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+89.37.66.98:43827 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+104.28.230.248:56356 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+88.65.232.196:51413 failed: End of file [while connecting]
+pieces 5/771 (0%)   
+86.124.19.40:43529 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+99.246.249.136:58946 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+pieces 6/771 (0%)   
+83.242.127.29:46506 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+37.59.211.66:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+187.40.36.170:59510 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+177.149.65.197:8817 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+172.79.127.112:38607 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+157.100.106.135:51413 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+152.233.16.179:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+109.206.219.70:45617 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+109.206.219.70:22444 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+91.54.238.6:51413 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+93.220.36.37:51413 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+87.104.250.200:39173 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+85.100.69.144:36853 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+82.65.31.153:9934 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+81.56.46.235:56768 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+81.19.208.92:6072 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+82.67.40.216:51413 failed: End of file [while connecting]
+pieces 7/771 (0%)   
+103.214.20.216:37571 failed: End of file [while connecting]
+
+62.93.167.135:51820 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+46.13.64.9:59380 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+76.193.65.247:51413 failed: End of file [while connecting]
+
+38.240.225.62:7804 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+185.229.52.105:10793 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+176.113.74.130:1 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+173.21.64.207:5002 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+135.136.17.32:41963 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+109.247.106.109:20738 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+98.243.11.214:9587 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+87.121.75.116:55925 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+82.69.69.190:1024 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+66.175.178.80:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+79.127.222.211:60423 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+194.230.158.124:42661 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+78.212.147.80:52114 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+187.40.16.223:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+177.4.185.244:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+176.1.221.91:40279 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+155.4.14.40:33000 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+72.251.216.28:47504 failed: The network connection was aborted by the local system. [while waiting for the peer to unchoke us]
+pieces 8/771 (1%)   
+152.59.153.20:53150 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+146.70.182.20:7040 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+136.176.224.49:22875 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+136.60.248.118:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+120.153.40.103:51413 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+114.226.234.48:45279 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+pieces 9/771 (1%)   
+103.118.211.242:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+50.118.223.212:50323 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+213.139.10.155:54455 failed: The network connection was aborted by the local system. [while downloading piece 12 (0 of 256 blocks received)]
+
+101.32.186.195:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+88.214.21.104:61745 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+87.189.106.13:6888 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+81.235.5.47:51413 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+79.101.186.60:55690 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+pieces 10/771 (1%)   
+64.180.217.213:13112 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+76.68.157.196:6881 failed: End of file [while connecting]
+
+188.5.128.235:61908 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+27.97.163.32:56769 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+187.87.249.8:60881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+185.230.126.147:22309 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+95.153.32.186:46453 failed: End of file [while waiting for the peer to unchoke us]
+
+177.185.215.12:53901 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+174.165.23.16:16881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+159.26.103.72:5360 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+149.245.85.25:22875 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+135.19.15.166:51413 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+121.127.45.41:51429 failed: peer is not speaking the BitTorrent protocol [while connecting]
+
+185.65.134.242:51765 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+pieces 12/771 (1%)   
+111.18.142.66:39457 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+129.80.48.127:6881 failed: End of file [while connecting]
+
+94.27.134.151:16215 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+176.62.38.148:21366 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+78.141.167.223:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+37.109.162.109:49371 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+2.230.60.116:48216 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+154.253.53.250:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+212.58.114.0:11981 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+189.145.31.254:57663 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+180.247.60.235:39551 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+168.167.23.26:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+146.70.194.118:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+138.199.43.100:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+88.185.3.142:3724 failed: The network connection was aborted by the local system. [while connecting]
+
+138.0.244.163:31663 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+103.69.224.116:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+92.180.224.160:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+89.166.132.108:32079 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+pieces 14/771 (1%)   
+81.19.208.92:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+103.125.19.101:1679 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+31.13.191.69:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+157.211.213.30:3514 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+157.50.150.97:55866 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+121.200.5.242:50159 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+111.18.142.66:32873 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+89.37.63.83:6991 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+81.232.128.134:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+79.143.107.117:14133 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+69.143.40.33:60147 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+pieces 15/771 (1%)   
+114.32.251.218:20278 failed: An existing connection was forcibly closed by the remote host. [while downloading piece 37 (27 of 256 blocks received)]
+
+24.134.225.253:51414 failed: End of file [while connecting]
+pieces 16/771 (2%)   
+23.234.117.73:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+191.81.176.213:8340 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+185.234.91.241:23869 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+158.173.167.58:59700 failed: End of file [while connecting]
+
+176.1.221.119:40279 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+149.245.85.249:22875 failed: The network connection was aborted by the local system. [while waiting for the peer to unchoke us]
+
+152.59.153.160:53150 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+144.48.39.231:6881 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+pieces 17/771 (2%)   
+98.176.152.104:39868 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+92.211.30.232:59707 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+88.170.217.33:51413 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+82.77.81.245:40470 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+45.138.102.126:13992 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+
+70.53.226.133:53249 failed: An existing connection was forcibly closed by the remote host. [while downloading piece 23 (179 of 256 blocks received)]
+pieces 18/771 (2%)   
+31.10.134.54:43483 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+pieces 21/771 (2%)   
+198.44.159.125:55235 failed: The I/O operation has been aborted because of either a thread exit or an application request. [while connecting]
+pieces 26/771 (3%)   

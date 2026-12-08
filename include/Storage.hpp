@@ -2,6 +2,7 @@
 
 #include<filesystem>
 #include<cstdint>
+#include<memory>
 #include<vector>
 #include<span>
 
@@ -22,7 +23,18 @@ namespace wirehaul {
 
 	class Storage {
 	public:
+		class OpenGuard {
+		public:
+			explicit OpenGuard(const Storage& storage);
+			~OpenGuard();
+			OpenGuard(const OpenGuard&) = delete;
+			OpenGuard& operator=(const OpenGuard&) = delete;
+		private:
+			const Storage& storage_;
+		};
+
 		Storage(const MetaInfo& m, const std::filesystem::path& downloadDir);
+		~Storage();
 
 		bool hadExistingFiles() const { return hadExistingFiles_; }
 
@@ -32,6 +44,11 @@ namespace wirehaul {
 		std::vector<uint8_t> readPiece(uint32_t pieceIndex) const;
 
 	private:
+		struct FileHandle;
+
+		void beginBatch() const;
+		void endBatch() const;
+
 		uint64_t pieceSize(uint32_t pieceIndex) const;
 
 		std::filesystem::path fullPath(const FileEntry& f) const;
@@ -41,6 +58,8 @@ namespace wirehaul {
 		uint64_t totalLength_;
 		std::filesystem::path root_;
 		bool hadExistingFiles_ = false;
+		mutable std::vector<std::unique_ptr<FileHandle>> handles_;
+		mutable int batchDepth_ = 0;
 
 
 

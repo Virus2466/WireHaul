@@ -4,6 +4,7 @@
 #include <chrono>
 #include <iostream>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -19,9 +20,10 @@ namespace wirehaul {
 	namespace {
 
 		constexpr int kMaxRounds = 20;                
-		constexpr int kSecondsWhenNoTracker = 120;    
+		constexpr int kSecondsWhenNoTracker = 60;    
 		constexpr int kMaxStalledRounds = 5;
-		constexpr size_t kMaxConnections = 80;
+		constexpr size_t kMaxConnections = 50;
+		constexpr size_t kEnoughPeers = 150;
 
 		std::atomic<bool> gStopRequested{ false };    
 
@@ -53,8 +55,9 @@ namespace wirehaul {
 
 		
 		int secondsToWait(const AnnounceResult& r) {
-			if (r.minInterval > 0) return int(std::max<uint32_t>(r.minInterval, 60));
-			return int(std::clamp<uint32_t>(r.interval, 60, 300));
+			if (r.peers.empty()) return 30;
+			if (r.minInterval > 0) return int(std::max<uint32_t>(r.minInterval, 30));
+			return int(std::clamp<uint32_t>(r.interval, 30, 180));
 		}
 
 		// if files from an earlier run are on disk, this checks which pieces are good and marks them in `have`
@@ -74,46 +77,89 @@ namespace wirehaul {
 
 		
 		void downloadRound(const AnnounceResult& r, const MetaInfo& m, const PeerId& myId, Storage& storage, std::vector<bool>& have) {
-			auto lastPrint = std::chrono::steady_clock::now();
+			auto roundStart = std::chrono::steady_clock::now();
+			auto lastPrint = roundStart;
+			size_t piecesInRound = 0;
 
 			
 			auto progress = [&](uint32_t, size_t done, size_t total) {
+				++piecesInRound;
 				auto now = std::chrono::steady_clock::now();
 				if (done != total && now - lastPrint < std::chrono::seconds(1)) return;
 				lastPrint = now;
-				std::cout << "\rpieces " << done << '/' << total << " (" << done * 100 / total << "%)   " << std::flush;
+				double elapsed = std::chrono::duration<double>(now - roundStart).count();
+				double mbPerSec = elapsed > 0.05 ? (double(piecesInRound) * m.pieceLength) / (1024.0 * 1024.0 * elapsed) : 0.0;
+				std::cout << "\rpieces " << done << '/' << total << " (" << done * 100 / total << "%)  "
+					<< int(mbPerSec * 10) / 10.0 << " MB/s   " << std::flush;
 				};
 
+			size_t activePeers = 0;
+			size_t unreachablePeers = 0;
+			size_t droppedPeers = 0;
 			
-			auto report = [](const PeerReport& rep) {
-				std::cout << '\n' << rep.peer.ip << ':' << rep.peer.port;
-				if (rep.error.empty()) std::cout << " gave us " << rep.pieces << " pieces\n";
-				else std::cout << " failed: " << rep.error << '\n';
+			auto report = [&](const PeerReport& rep) {
+				if (rep.pieces > 0) {
+					++activePeers;
+					std::cout << '\n' << rep.peer.ip << ':' << rep.peer.port
+						<< " gave us " << rep.pieces << " pieces\n";
+				}
+				else if (!rep.error.empty()) {
+					if (rep.error.find("[while connecting]") != std::string::npos) {
+						++unreachablePeers;
+					}
+					else {
+						++droppedPeers;
+					}
+				}
 				};
 
 			
 			auto shouldStop = [] { return gStopRequested.load(); };
 
 			std::cout << "trying " << r.peers.size() << " peers, up to " << kMaxConnections << " at a time\n";
-			downloadFromPeers(r.peers, m, myId, storage, have, progress, report, shouldStop, kMaxConnections);
+			size_t got = downloadFromPeers(r.peers, m, myId, storage, have, progress, report, shouldStop, kMaxConnections);
+			std::cout << "\nround summary: " << got << " pieces from " << activePeers << " peers"
+				<< " (" << unreachablePeers << " unreachable, " << droppedPeers << " dropped/choked)\n";
 		}
 
 	
-		std::optional<AnnounceResult> announceToAnyTracker(const MetaInfo& m, const AnnounceParams& ap, std::string& usedTracker) {
+		std::optional<AnnounceResult> announceToTrackers(const MetaInfo& m, const AnnounceParams& ap, std::string& usedTracker) {
+			AnnounceResult merged;
+			std::set<std::string> seenPeers;
+			bool anySuccess = false;
+
 			for (const auto& t : m.trackers) {
+				if (gStopRequested) break;
 				bool supported = t.rfind("http", 0) == 0 || t.rfind("udp://", 0) == 0;
 				if (!supported) { std::cout << t << ": skipped (not an http or udp address)\n"; continue; }
 				try {
 					auto r = announce(t, m, ap);
-					usedTracker = t;
-					std::cout << t << ": " << r.peers.size() << " peers\n";
-					return r;
+					anySuccess = true;
+					if (usedTracker.empty() || !r.peers.empty()) {
+						if (usedTracker.empty()) usedTracker = t;
+					}
+					if (r.interval > 0 && (merged.interval == 0 || r.interval < merged.interval)) {
+						merged.interval = r.interval;
+					}
+					if (r.minInterval > 0 && (merged.minInterval == 0 || r.minInterval < merged.minInterval)) {
+						merged.minInterval = r.minInterval;
+					}
+					size_t added = 0;
+					for (const auto& p : r.peers) {
+						if (seenPeers.insert(p.ip + ":" + std::to_string(p.port)).second) {
+							merged.peers.push_back(p);
+							++added;
+						}
+					}
+					std::cout << t << ": " << r.peers.size() << " peers (" << added << " new)\n";
+					if (merged.peers.size() >= kEnoughPeers) break;
 				}
 				catch (const std::exception& e) {
 					std::cout << t << ": " << e.what() << '\n';
 				}
 			}
-			return std::nullopt;
+			if (!anySuccess) return std::nullopt;
+			return merged;
 		}
 
 		
@@ -123,7 +169,7 @@ namespace wirehaul {
 				ap.event = AnnounceEvent::Completed;
 				ap.left = 0;
 				try { announce(tracker, m, ap); }
-				catch (...) {}
+				catch (...) { return; }
 			}
 			ap.event = AnnounceEvent::Stopped;
 			try { announce(tracker, m, ap); }
@@ -144,9 +190,11 @@ namespace wirehaul {
 
 				int wait = kSecondsWhenNoTracker;
 				std::string used;
-				if (auto answer = announceToAnyTracker(m, ap, used)) {
+				if (auto answer = announceToTrackers(m, ap, used)) {
 					tracker = used;
-					downloadRound(*answer, m, ap.peerId, storage, have);
+					if (!answer->peers.empty()) {
+						downloadRound(*answer, m, ap.peerId, storage, have);
+					}
 					wait = secondsToWait(*answer);
 				}
 

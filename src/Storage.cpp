@@ -1,5 +1,6 @@
 #include<algorithm>
 #include<fstream>
+#include<mutex>
 #include<stdexcept>
 #include<string>
 
@@ -12,39 +13,81 @@ namespace fs = std::filesystem;
 
 namespace wirehaul{
 
+	struct Storage::FileHandle {
+		std::mutex mutex;
+		std::fstream stream;
+		bool open = false;
+	};
+
 	namespace {
 		fs::path pathFromUtf8(const std::string& s) {
 			return fs::path(std::u8string(s.begin(), s.end()));
 		}
 
-		void wrireAt(const fs::path& path, uint64_t offset, const uint8_t* data, uint64_t length) {
-			std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
-			if (!f) {
-				throw std::runtime_error("cannot open file for writing: " + path.string());
-			}
+		void writeToStream(std::fstream& f, const fs::path& path, uint64_t offset, const uint8_t* data, uint64_t length) {
+			f.clear();
 			f.seekp(static_cast<std::streamoff>(offset));
 			f.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(length));
-			f.flush();
 			if (!f) {
 				throw std::runtime_error("write failed: " + path.string());
 			}
-
 		}
 
-		void readAt(const fs::path& path, uint64_t offset, uint8_t* out, uint64_t length) {
-			std::ifstream f(path, std::ios::binary);
-			if (!f) {
-				throw std::runtime_error("cannot open file for reading: " + path.string());
-			}
+		void readFromStream(std::fstream& f, const fs::path& path, uint64_t offset, uint8_t* out, uint64_t length) {
+			f.clear();
 			f.seekg(static_cast<std::streamoff>(offset));
 			f.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(length));
 			if (static_cast<uint64_t>(f.gcount()) != length) {
 				throw std::runtime_error("read failed: " + path.string());
 			}
+		}
 
+		void writeAt(const fs::path& path, uint64_t offset, const uint8_t* data, uint64_t length) {
+			std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
+			if (!f) {
+				throw std::runtime_error("cannot open file for writing: " + path.string());
+			}
+			writeToStream(f, path, offset, data, length);
+			f.flush();
+			if (!f) {
+				throw std::runtime_error("write failed: " + path.string());
+			}
+		}
+
+		void readAt(const fs::path& path, uint64_t offset, uint8_t* out, uint64_t length) {
+			std::fstream f(path, std::ios::in | std::ios::binary);
+			if (!f) {
+				throw std::runtime_error("cannot open file for reading: " + path.string());
+			}
+			readFromStream(f, path, offset, out, length);
 		}
 
 	} // inner namespace
+
+	Storage::OpenGuard::OpenGuard(const Storage& storage) : storage_(storage) {
+		storage_.beginBatch();
+	}
+
+	Storage::OpenGuard::~OpenGuard() {
+		storage_.endBatch();
+	}
+
+	void Storage::beginBatch() const {
+		++batchDepth_;
+	}
+
+	void Storage::endBatch() const {
+		if (batchDepth_ > 0 && --batchDepth_ == 0) {
+			for (auto& h : handles_) {
+				std::lock_guard<std::mutex> lock(h->mutex);
+				if (h->open) {
+					h->stream.flush();
+					h->stream.close();
+					h->open = false;
+				}
+			}
+		}
+	}
 
 	
 	std::vector<FileSpan> splitIntoFileSpans(const std::vector<FileEntry>& files, uint64_t start, uint64_t length) {
@@ -115,10 +158,11 @@ namespace wirehaul{
 			if (fs::file_size(full) != f.length) {
 				fs::resize_file(full, f.length);	
 			}
+			handles_.push_back(std::make_unique<FileHandle>());
 		}
 	}
 
-	
+	Storage::~Storage() = default;
 
 
 	uint64_t Storage::pieceSize(uint32_t pieceIndex) const {
@@ -139,7 +183,22 @@ namespace wirehaul{
 		}
 		uint64_t start = uint64_t(pieceIndex) * pieceLength_;
 		for (const auto& s : splitIntoFileSpans(files_, start, data.size())) {
-			wrireAt(fullPath(files_[s.fileIndex]), s.offsetInFile, data.data() + s.offsetInPiece, s.length);
+			fs::path path = fullPath(files_[s.fileIndex]);
+			if (batchDepth_ > 0) {
+				auto& h = *handles_[s.fileIndex];
+				std::lock_guard<std::mutex> lock(h.mutex);
+				if (!h.open) {
+					h.stream.open(path, std::ios::in | std::ios::out | std::ios::binary);
+					if (!h.stream) {
+						throw std::runtime_error("cannot open file for writing: " + path.string());
+					}
+					h.open = true;
+				}
+				writeToStream(h.stream, path, s.offsetInFile, data.data() + s.offsetInPiece, s.length);
+			}
+			else {
+				writeAt(path, s.offsetInFile, data.data() + s.offsetInPiece, s.length);
+			}
 		}
 
 	}
@@ -149,7 +208,22 @@ namespace wirehaul{
 		std::vector<uint8_t> out(size);
 		uint64_t start = uint64_t(pieceIndex) * pieceLength_;
 		for (const auto& s : splitIntoFileSpans(files_, start, size)) {
-			readAt(fullPath(files_[s.fileIndex]), s.offsetInFile, out.data() +  s.offsetInPiece , s.length);
+			fs::path path = fullPath(files_[s.fileIndex]);
+			if (batchDepth_ > 0) {
+				auto& h = *handles_[s.fileIndex];
+				std::lock_guard<std::mutex> lock(h.mutex);
+				if (!h.open) {
+					h.stream.open(path, std::ios::in | std::ios::out | std::ios::binary);
+					if (!h.stream) {
+						throw std::runtime_error("cannot open file for reading: " + path.string());
+					}
+					h.open = true;
+				}
+				readFromStream(h.stream, path, s.offsetInFile, out.data() + s.offsetInPiece, s.length);
+			}
+			else {
+				readAt(path, s.offsetInFile, out.data() + s.offsetInPiece, s.length);
+			}
 		}
 		return out;
 
