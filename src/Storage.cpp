@@ -6,6 +6,17 @@
 #include <stdexcept>
 #include <string>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <winioctl.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace wirehaul {
@@ -20,11 +31,35 @@ struct Storage::FileHandle {
 namespace {
 
 // ============================================================================
-// Low-Level Stream & Path Helpers
+// Low-Level Stream, Path & Sparse-File Helpers
 // ============================================================================
 
 fs::path pathFromUtf8(const std::string& s) {
     return fs::path(std::u8string(s.begin(), s.end()));
+}
+
+// On Windows NTFS, marking a newly created file sparse prevents fs::resize_file()
+// from synchronously zeroing gigabytes on startup. Best-effort: silently ignored
+// on filesystems that don't support sparse files (e.g. FAT32/exFAT).
+void markSparseIfSupported(const fs::path& path) {
+#ifdef _WIN32
+    HANDLE handle = CreateFileW(
+        path.c_str(),
+        GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    DWORD bytesReturned = 0;
+    DeviceIoControl(handle, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &bytesReturned, nullptr);
+    CloseHandle(handle);
+#else
+    (void)path; // POSIX filesystems (ext4, XFS, APFS, Btrfs) create sparse files on truncate automatically.
+#endif
 }
 
 void writeToStream(std::fstream& f, const fs::path& path,
@@ -170,15 +205,20 @@ Storage::Storage(const MetaInfo& m, const fs::path& downloadDir)
             + " MB, only " + std::to_string(freeBytes / (1024 * 1024)) + " MB free");
     }
 
-    // Create and preallocate target files, plus one FileHandle slot per file.
+    // Create target files (marked sparse on Windows) and resize to logical torrent size.
     for (size_t i = 0; i < files_.size(); ++i) {
         const fs::path& full = fullPaths_[i];
         fs::create_directories(full.parent_path());
-        if (!fs::exists(full)) {
+
+        const bool created = !fs::exists(full);
+        if (created) {
             std::ofstream create(full, std::ios::binary);
             if (!create) {
                 throw std::runtime_error("cannot create file: " + full.string());
             }
+        }
+        if (created && files_[i].length > 0) {
+            markSparseIfSupported(full);
         }
         if (fs::file_size(full) != files_[i].length) {
             fs::resize_file(full, files_[i].length);

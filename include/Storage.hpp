@@ -7,6 +7,8 @@
 #include <span>
 #include <vector>
 
+
+
 #include "Metainfo.hpp"
 
 namespace wirehaul {
@@ -38,6 +40,8 @@ public:
     ~Storage();
 
     bool hadExistingFiles() const { return hadExistingFiles_; }
+    const std::filesystem::path& root() const {return root_;}
+    const std::vector<std::filesystem::path>& filePaths() const {return fullPaths_;}
 
     void writePiece(uint32_t pieceIndex, std::span<const uint8_t> data);
 
