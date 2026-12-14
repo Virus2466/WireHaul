@@ -1,3 +1,5 @@
+#include "PeerWire.hpp"
+
 #include <algorithm>
 #include <array>
 #include <asio.hpp>
@@ -5,6 +7,7 @@
 #include <cstring>
 #include <deque>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -14,10 +17,9 @@
 #include <string>
 #include <thread>
 #include <type_traits>
-#include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
-#include "PeerWire.hpp"
 namespace wirehaul {
 namespace {
 
@@ -34,15 +36,17 @@ constexpr char     kProtocol[]               = "BitTorrent protocol";
 constexpr uint32_t kBlockSize                = 16 * 1024;
 constexpr uint64_t kMaxPieceSize             = 64 * 1024 * 1024;
 
-// Timeouts (seconds)
+// Timeouts & intervals
 constexpr int kSecondsPerPeer                = 10;
 constexpr int kSecondsConnect                = 5;
 constexpr int kSecondsHandshake              = 8;
-constexpr int kSecondsUnchoke                = 25;   // closer to standard 30s optimistic unchoke cycle
+constexpr int kSecondsUnchoke                = 25;
 constexpr int kSecondsIdle                   = 15;
+constexpr int kPeerRetryCooldownSeconds      = 60;
 constexpr int kStopCheckMs                   = 100;
 constexpr int kConnectPaceMs                 = 20;
 constexpr int kPieceWaitMs                   = 250;
+constexpr int kFeederPollMs                  = 500;
 
 // Pipeline & swarm tuning
 constexpr size_t kRequestsInFlight           = 40;
@@ -89,11 +93,15 @@ void writeU32(uint8_t* p, uint32_t v) {
     p[3] = uint8_t(v);
 }
 
+std::string peerKey(const Peer& p) {
+    return p.ip + ":" + std::to_string(p.port);
+}
+
 const char* validateBitfield(const std::vector<uint8_t>& bitfield, size_t totalPieces) {
     if (bitfield.size() != (totalPieces + 7) / 8) {
         return "wrong size";
     }
-    size_t usedInLastByte = totalPieces % 8; // 0 means the last byte is full
+    size_t usedInLastByte = totalPieces % 8;
     if (usedInLastByte != 0 && (bitfield.back() & (0xFF >> usedInLastByte))) {
         return "unused bits are set";
     }
@@ -115,9 +123,6 @@ void appendBlockMessage(std::vector<uint8_t>& out, uint8_t msgId,
 // Async & Coroutine Primitives
 // ============================================================================
 
-// Arms a socket timeout until `deadline`. Re-checks expiry() inside the handler
-// so a stale callback queued right before a deadline extension cannot close a live socket.
-// Note: always declare `watchdog` after `sock` so `watchdog` is destroyed first.
 void startWatchdogUntil(asio::steady_timer& timer, tcp::socket& sock, SteadyClock::time_point deadline) {
     timer.expires_at(deadline);
     timer.async_wait([&timer, &sock](const asio::error_code& ec) {
@@ -149,7 +154,6 @@ T runSync(awaitable<T> coro) {
     return result;
 }
 
-// Offloads blocking CPU/disk work to `pool` and returns the result back on the caller's executor.
 template <typename Fn>
 auto runOnPool(asio::thread_pool& pool, Fn fn) -> awaitable<std::invoke_result_t<Fn>> {
     using Result = std::invoke_result_t<Fn>;
@@ -175,7 +179,6 @@ auto runOnPool(asio::thread_pool& pool, Fn fn) -> awaitable<std::invoke_result_t
 // Wire I/O & Peer Session State
 // ============================================================================
 
-// Reads into an existing Message to reuse `msg.payload` capacity across 16 KiB Piece blocks.
 awaitable<void> readMessageInto(tcp::socket& sock, Message& msg) {
     uint8_t lenBuf[4];
     co_await asio::async_read(sock, asio::buffer(lenBuf), use_awaitable);
@@ -249,7 +252,7 @@ awaitable<PeerId> connectAndHandshake(tcp::socket& sock, const Peer& peer,
 }
 
 struct PeerState {
-    bool choked = true;
+    bool choked      = true;
     bool sawBitfield = false;
     std::vector<uint8_t> bitfield;
 
@@ -366,13 +369,13 @@ awaitable<void> openSession(tcp::socket& sock, asio::steady_timer& watchdog, con
 // ============================================================================
 
 struct PieceBuffer {
-    uint32_t index = 0;
+    uint32_t index     = 0;
     uint64_t pieceSize = 0;
     size_t   numBlocks = 0;
-    size_t   scan = 0;
-    size_t   inFlight = 0;
-    size_t   received = 0;
-    int      attempts = 0;
+    size_t   scan      = 0;
+    size_t   inFlight  = 0;
+    size_t   received  = 0;
+    int      attempts  = 0;
     std::vector<uint8_t> data;
     std::vector<bool>    have;
     std::vector<bool>    requested;
@@ -470,39 +473,74 @@ struct PieceBuffer {
 };
 
 // ============================================================================
-// Swarm State & RAII Guards
+// Swarm State, Rarest-First Availability & RAII Guards
 // ============================================================================
 
 struct Swarm {
-    const MetaInfo&     m;
-    const PeerId&       myId;
-    Storage&            storage;
-    std::vector<bool>&  have;
-    const ProgressFn&   progress;
-    const PeerReportFn& report;
-    const StopFn&       shouldStop;
+    const MetaInfo&      m;
+    const PeerId&        myId;
+    Storage&             storage;
+    std::vector<bool>&   have;
+    const ProgressFn&    progress;
+    const PeerReportFn&  report;
+    const StopFn&        shouldStop;
+    const ActivePeersFn& onActivePeers;
+    PeerFeeder*          feeder = nullptr;
 
-    std::deque<Peer>              waiting;
-    std::vector<uint8_t>          inProgress;
-    std::vector<uint8_t>          saved;
-    std::mutex                    storageMutex;
-    asio::thread_pool             diskPool;
-    std::set<tcp::socket*>        activeSockets;
-    std::set<asio::steady_timer*> activeTimers;
+    std::deque<Peer>                                         waiting;
+    std::unordered_map<std::string, SteadyClock::time_point> peerLastTried;
+    std::unordered_map<std::string, bool>                    peerInFlight;
+    std::vector<uint8_t>                                     inProgress;
+    std::vector<uint8_t>                                     saved;
+    std::vector<uint32_t>                                    availability; // peer count per piece for rarest-first
+    std::mutex                                               storageMutex;
+    asio::thread_pool                                        diskPool;
+    std::set<tcp::socket*>                                   activeSockets;
+    std::set<asio::steady_timer*>                            activeTimers;
 
-    size_t haveCount   = 0;
-    size_t downloaded  = 0;
-    size_t workersLeft = 0;
-    size_t connecting  = 0;
+    size_t haveCount       = 0;
+    size_t downloaded      = 0;
+    size_t workersLeft     = 0;
+    size_t connecting      = 0;
+    size_t connectedPeers  = 0;
 
     Swarm(const MetaInfo& meta, const PeerId& id, Storage& store, std::vector<bool>& haveList,
           const ProgressFn& onProgress, const PeerReportFn& onReport, const StopFn& stopFn,
-          unsigned poolThreads)
+          const ActivePeersFn& activeCb, PeerFeeder* peerFeeder, unsigned poolThreads)
         : m(meta), myId(id), storage(store), have(haveList),
-          progress(onProgress), report(onReport), shouldStop(stopFn), diskPool(poolThreads) {}
+          progress(onProgress), report(onReport), shouldStop(stopFn),
+          onActivePeers(activeCb), feeder(peerFeeder), diskPool(poolThreads) {}
 
     bool wantsStop() const { return shouldStop && shouldStop(); }
     bool complete()  const { return haveCount == have.size(); }
+
+    void enqueuePeers(const std::vector<Peer>& peers) {
+        const auto now = SteadyClock::now();
+        for (const auto& p : peers) {
+            const std::string key = peerKey(p);
+            if (peerInFlight[key]) continue;
+            auto it = peerLastTried.find(key);
+            if (it != peerLastTried.end() &&
+                now - it->second < std::chrono::seconds(kPeerRetryCooldownSeconds)) {
+                continue;
+            }
+            peerLastTried[key] = now;
+            peerInFlight[key]  = true;
+            waiting.push_back(p);
+        }
+    }
+
+    void drainFeeder() {
+        if (!feeder) return;
+        auto fresh = feeder->drain();
+        if (!fresh.empty()) {
+            enqueuePeers(fresh);
+        }
+    }
+
+    void notifyActivePeers() const {
+        if (onActivePeers) onActivePeers(connectedPeers);
+    }
 
     void cancelAllActive() {
         for (auto* sock : std::vector<tcp::socket*>(activeSockets.begin(), activeSockets.end())) {
@@ -515,8 +553,44 @@ struct Swarm {
     }
 };
 
+// Tracks which pieces a single peer has contributed to `Swarm::availability`
+// and automatically decrements them when the peer disconnects.
+class AvailabilityTracker {
+public:
+    explicit AvailabilityTracker(Swarm& sw) : sw_(sw), counted_(sw.availability.size(), 0) {}
+
+    ~AvailabilityTracker() {
+        for (size_t i = 0; i < counted_.size(); ++i) {
+            if (counted_[i] && sw_.availability[i] > 0) {
+                --sw_.availability[i];
+            }
+        }
+    }
+
+    AvailabilityTracker(const AvailabilityTracker&) = delete;
+    AvailabilityTracker& operator=(const AvailabilityTracker&) = delete;
+
+    void sync(const PeerState& st) {
+        const size_t total = counted_.size();
+        for (size_t i = 0; i < total; ++i) {
+            const bool has = st.hasPiece(i);
+            if (has && !counted_[i]) {
+                counted_[i] = 1;
+                ++sw_.availability[i];
+            } else if (!has && counted_[i]) {
+                counted_[i] = 0;
+                if (sw_.availability[i] > 0) --sw_.availability[i];
+            }
+        }
+    }
+
+private:
+    Swarm&               sw_;
+    std::vector<uint8_t> counted_;
+};
+
 struct PieceClaim {
-    Swarm& sw;
+    Swarm&   sw;
     uint32_t piece;
     PieceClaim(Swarm& s, uint32_t p) : sw(s), piece(p) { ++sw.inProgress[piece]; }
     ~PieceClaim() { --sw.inProgress[piece]; }
@@ -525,12 +599,12 @@ struct PieceClaim {
 };
 
 struct ActivePiece {
-    PieceBuffer buf;
+    PieceBuffer                 buf;
     std::unique_ptr<PieceClaim> claim;
 };
 
 struct ScopedTimerGuard {
-    Swarm& sw;
+    Swarm&              sw;
     asio::steady_timer* timer;
     ScopedTimerGuard(Swarm& s, asio::steady_timer* t) : sw(s), timer(t) {
         sw.activeTimers.insert(timer);
@@ -544,8 +618,8 @@ struct ScopedTimerGuard {
 };
 
 struct ScopedSocketGuards {
-    Swarm& sw;
-    tcp::socket* sock;
+    Swarm&              sw;
+    tcp::socket*        sock;
     asio::steady_timer* watchdog;
     ScopedSocketGuards(Swarm& s, tcp::socket* sk, asio::steady_timer* wd)
         : sw(s), sock(sk), watchdog(wd) {
@@ -561,6 +635,20 @@ struct ScopedSocketGuards {
     ScopedSocketGuards& operator=(const ScopedSocketGuards&) = delete;
 };
 
+struct ConnectedPeerGuard {
+    Swarm& sw;
+    explicit ConnectedPeerGuard(Swarm& s) : sw(s) {
+        ++sw.connectedPeers;
+        sw.notifyActivePeers();
+    }
+    ~ConnectedPeerGuard() {
+        if (sw.connectedPeers > 0) --sw.connectedPeers;
+        sw.notifyActivePeers();
+    }
+    ConnectedPeerGuard(const ConnectedPeerGuard&) = delete;
+    ConnectedPeerGuard& operator=(const ConnectedPeerGuard&) = delete;
+};
+
 bool peerHasAnyMissing(const Swarm& sw, const PeerState& st) {
     const size_t total = sw.have.size();
     for (size_t i = 0; i < total; ++i) {
@@ -569,31 +657,42 @@ bool peerHasAnyMissing(const Swarm& sw, const PeerState& st) {
     return false;
 }
 
+// Rarest-first piece selection (with rotating `cursor` tie-breaking across peers).
 template <typename IsActiveFn>
 std::optional<uint32_t> pickNextPiece(const Swarm& sw, const PeerState& st, size_t cursor,
                                       bool allowInProgress, IsActiveFn&& isActive) {
-    const size_t total = sw.have.size();
-    const bool endgame = (total - sw.haveCount) <= kEndgamePieces || allowInProgress;
+    const size_t total   = sw.have.size();
+    const bool   endgame = (total - sw.haveCount) <= kEndgamePieces || allowInProgress;
 
-    // Pass 1: unclaimed pieces first.
+    // Pass 1: unclaimed piece with lowest swarm availability (rarest first).
+    std::optional<uint32_t> best;
+    uint32_t bestRarity = std::numeric_limits<uint32_t>::max();
     for (size_t k = 0; k < total; ++k) {
         size_t i = (cursor + k) % total;
-        if (!sw.have[i] && !isActive(uint32_t(i)) && st.hasPiece(i) && sw.inProgress[i] == 0) {
-            return uint32_t(i);
+        if (sw.have[i] || isActive(uint32_t(i)) || !st.hasPiece(i) || sw.inProgress[i] != 0) {
+            continue;
+        }
+        const uint32_t rarity = sw.availability[i];
+        if (rarity < bestRarity) {
+            bestRarity = rarity;
+            best = uint32_t(i);
+            if (bestRarity <= 1) break;
         }
     }
-    if (!endgame) return std::nullopt;
+    if (best || !endgame) return best;
 
-    // Pass 2 (endgame): pick the least-claimed in-progress piece.
-    std::optional<uint32_t> best;
-    uint8_t bestClaims = 255;
+    // Pass 2 (endgame): least-claimed in-progress piece, breaking ties by rarest.
+    uint8_t  bestClaims = 255;
+    bestRarity = std::numeric_limits<uint32_t>::max();
     for (size_t k = 0; k < total; ++k) {
         size_t i = (cursor + k) % total;
         if (sw.have[i] || isActive(uint32_t(i)) || !st.hasPiece(i)) continue;
-        if (sw.inProgress[i] < bestClaims) {
-            bestClaims = sw.inProgress[i];
+        const uint8_t  claims = sw.inProgress[i];
+        const uint32_t rarity = sw.availability[i];
+        if (claims < bestClaims || (claims == bestClaims && rarity < bestRarity)) {
+            bestClaims = claims;
+            bestRarity = rarity;
             best = uint32_t(i);
-            if (bestClaims <= 1) break;
         }
     }
     return best;
@@ -635,7 +734,7 @@ awaitable<bool> verifyAndSavePiece(Swarm& sw, tcp::socket& sock, asio::steady_ti
                                    uint32_t idx, std::shared_ptr<std::vector<uint8_t>> sharedPiece,
                                    std::string& stage) {
     stage = "checking the SHA-1 hash of piece " + std::to_string(idx);
-    watchdog.cancel(); // pause socket timeout while local hashing/disk I/O runs
+    watchdog.cancel();
 
     bool hashOk = co_await runOnPool(sw.diskPool, [&sw, sharedPiece, idx]() -> bool {
         if (sha1(std::span<const uint8_t>(*sharedPiece)) != sw.m.pieceHashes[idx]) {
@@ -654,6 +753,16 @@ awaitable<bool> verifyAndSavePiece(Swarm& sw, tcp::socket& sock, asio::steady_ti
 }
 
 awaitable<void> peerSession(Swarm& sw, Peer peer) {
+    const std::string key = peerKey(peer);
+    struct PeerFlightGuard {
+        Swarm& sw;
+        const std::string& key;
+        ~PeerFlightGuard() {
+            sw.peerInFlight[key] = false;
+            sw.peerLastTried[key] = SteadyClock::now();
+        }
+    } flightGuard{ sw, key };
+
     co_await paceConnectSlot(sw);
     if (sw.complete() || sw.wantsStop()) co_return;
 
@@ -661,6 +770,7 @@ awaitable<void> peerSession(Swarm& sw, Peer peer) {
     tcp::socket sock(ex);
     asio::steady_timer watchdog(ex);
     ScopedSocketGuards socketGuards(sw, &sock, &watchdog);
+    AvailabilityTracker availTracker(sw);
 
     PeerState state;
     std::string stage = "connecting";
@@ -671,6 +781,8 @@ awaitable<void> peerSession(Swarm& sw, Peer peer) {
     try {
         co_await openSession(sock, watchdog, peer, sw.m, sw.myId, state, stage, &sw.connecting,
             [&] { return peerHasAnyMissing(sw, state); });
+        availTracker.sync(state);
+        ConnectedPeerGuard connectedGuard(sw);
 
         std::deque<ActivePiece> active;
         auto totalInFlight = [&] {
@@ -704,7 +816,6 @@ awaitable<void> peerSession(Swarm& sw, Peer peer) {
         while (!sw.complete() && !sw.wantsStop()) {
             co_await pruneCompletedPieces(sw, sock, active, cancelBatch);
 
-            // Acquire an initial piece if idle.
             if (active.empty()) {
                 auto next = pickNextPiece(sw, state, cursor, allowInProgress, hasActive);
                 if (!next) {
@@ -713,7 +824,10 @@ awaitable<void> peerSession(Swarm& sw, Peer peer) {
                         stage = "waiting for the peer's bitfield";
                         startWatchdog(watchdog, sock, kSecondsHandshake);
                         co_await readMessageInto(sock, msg);
-                        if (!msg.keepAlive) state.applyMessage(msg, total);
+                        if (!msg.keepAlive) {
+                            state.applyMessage(msg, total);
+                            availTracker.sync(state);
+                        }
                         continue;
                     }
                     if (!peerHasAnyMissing(sw, state)) break;
@@ -736,7 +850,6 @@ awaitable<void> peerSession(Swarm& sw, Peer peer) {
                 cursor = *next + 1;
             }
 
-            // Pipeline a second piece when the current piece can no longer saturate the request window.
             while (active.size() < kMaxActivePiecesPerPeer &&
                    totalInFlight() + unrequestedInActive() < peerMaxInFlight) {
                 auto next = pickNextPiece(sw, state, cursor, allowInProgress, hasActive);
@@ -747,6 +860,7 @@ awaitable<void> peerSession(Swarm& sw, Peer peer) {
 
             if (state.choked) {
                 co_await waitForUnchoke(sock, watchdog, state, total);
+                availTracker.sync(state);
                 for (auto& ap : active) ap.buf.resetRequests();
             }
 
@@ -787,11 +901,13 @@ awaitable<void> peerSession(Swarm& sw, Peer peer) {
 
             if (msg.id != kMsgPiece) {
                 state.applyMessage(msg, total);
+                availTracker.sync(state);
                 if (state.choked) {
                     if (++chokes > kMaxChokesPerPiece) {
                         throw std::runtime_error("peer keeps choking us");
                     }
                     co_await waitForUnchoke(sock, watchdog, state, total);
+                    availTracker.sync(state);
                     for (auto& ap : active) ap.buf.resetRequests();
                 }
                 continue;
@@ -858,10 +974,23 @@ awaitable<void> peerSession(Swarm& sw, Peer peer) {
 }
 
 awaitable<void> worker(Swarm& sw) {
-    while (!sw.waiting.empty() && !sw.complete() && !sw.wantsStop()) {
-        Peer peer = sw.waiting.front();
-        sw.waiting.pop_front();
-        co_await peerSession(sw, peer);
+    auto ex = co_await asio::this_coro::executor;
+    while (!sw.complete() && !sw.wantsStop()) {
+        sw.drainFeeder();
+        if (!sw.waiting.empty()) {
+            Peer peer = sw.waiting.front();
+            sw.waiting.pop_front();
+            co_await peerSession(sw, peer);
+            continue;
+        }
+        if (!sw.feeder || sw.feeder->isClosed()) {
+            break;
+        }
+        asio::steady_timer pollTimer(ex);
+        ScopedTimerGuard guard(sw, &pollTimer);
+        pollTimer.expires_after(std::chrono::milliseconds(kFeederPollMs));
+        asio::error_code ignored;
+        co_await pollTimer.async_wait(asio::redirect_error(use_awaitable, ignored));
     }
     --sw.workersLeft;
 }
@@ -1083,34 +1212,30 @@ std::vector<uint8_t> downloadPiece(const Peer& peer, const MetaInfo& m, const Pe
 
 size_t downloadFromPeers(const std::vector<Peer>& peers, const MetaInfo& m, const PeerId& myId,
                          Storage& storage, std::vector<bool>& have, const ProgressFn& progress,
-                         const PeerReportFn& report, const StopFn& shouldStop, size_t maxConnections) {
+                         const PeerReportFn& report, const StopFn& shouldStop, size_t maxConnections,
+                         PeerFeeder* feeder, const ActivePeersFn& onActivePeers) {
     if (have.size() != m.pieceHashes.size()) {
         throw std::runtime_error("'have' list has the wrong size");
     }
 
-    // Swarm (and its diskPool) outlives io_context so in-flight pool tasks stay safe on teardown.
     const unsigned poolThreads = std::clamp(std::thread::hardware_concurrency(), 2u, 4u);
-    Swarm sw(m, myId, storage, have, progress, report, shouldStop, poolThreads);
-
-    std::unordered_set<std::string> seen;
-    seen.reserve(peers.size());
-    for (const auto& p : peers) {
-        if (seen.insert(p.ip + ":" + std::to_string(p.port)).second) {
-            sw.waiting.push_back(p);
-        }
-    }
+    Swarm sw(m, myId, storage, have, progress, report, shouldStop, onActivePeers, feeder, poolThreads);
 
     sw.inProgress.assign(have.size(), 0);
+    sw.availability.assign(have.size(), 0);
     sw.saved.resize(have.size());
     for (size_t i = 0; i < have.size(); ++i) {
         sw.saved[i] = have[i] ? 1 : 0;
     }
     sw.haveCount = size_t(std::count(have.begin(), have.end(), true));
+    if (sw.complete()) return 0;
 
-    const size_t workers = std::min(std::max<size_t>(maxConnections, 1), sw.waiting.size());
-    if (workers == 0 || sw.complete()) {
-        return 0;
-    }
+    sw.enqueuePeers(peers);
+    sw.drainFeeder();
+
+    const size_t maxWorkers = std::max<size_t>(maxConnections, 1);
+    const size_t workers    = feeder ? maxWorkers : std::min(maxWorkers, sw.waiting.size());
+    if (workers == 0) return 0;
 
     Storage::OpenGuard openGuard(storage);
     asio::io_context ctx;
