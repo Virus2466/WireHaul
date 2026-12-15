@@ -1,10 +1,13 @@
+#include "Downloader.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <iomanip>
 #include <iostream>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -13,7 +16,7 @@
 #include "PeerWire.hpp"
 #include "Resume.hpp"
 #include "Tracker.hpp"
-#include "Downloader.hpp"
+
 namespace wirehaul {
 namespace {
 
@@ -23,36 +26,22 @@ using SteadyClock = std::chrono::steady_clock;
 // Configuration Constants
 // ============================================================================
 
-constexpr int    kMaxRounds              = 20;
-constexpr int    kMaxStalledRounds       = 5;
-constexpr int    kSecondsWhenNoTracker   = 60;
-constexpr int    kMinWaitSeconds         = 30;
-constexpr int    kMaxWaitSeconds         = 180;
+constexpr int    kSecondsWhenNoTracker   = 30;
+constexpr int    kMinReannounceSeconds   = 30;
+constexpr int    kMaxReannounceSeconds   = 180;
+constexpr int    kResumeSaveIntervalSec  = 30;
 constexpr int    kSleepPollMs            = 100;
-constexpr size_t kMaxConnections         = 50;
+constexpr int    kCliRefreshMs           = 250;
+constexpr size_t kMaxConnectionsDefault  = 50;
 constexpr size_t kEnoughPeers            = 150;
 constexpr size_t kMaxConcurrentAnnounces = 6;
+constexpr size_t kMaxBufferedLogs        = 200;
 
-std::atomic<bool> gStopRequested{ false };
+std::atomic<bool> gGlobalStopRequested{ false };
 
 // ============================================================================
-// Piece & Timing Helpers
+// Piece, Formatting & Timing Helpers
 // ============================================================================
-
-void sleepUnlessStopped(int seconds) {
-    const auto deadline = SteadyClock::now() + std::chrono::seconds(seconds);
-    while (!gStopRequested.load(std::memory_order_relaxed) && SteadyClock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(kSleepPollMs));
-    }
-}
-
-bool isComplete(const std::vector<bool>& have) {
-    return std::find(have.begin(), have.end(), false) == have.end();
-}
-
-size_t countHave(const std::vector<bool>& have) {
-    return size_t(std::count(have.begin(), have.end(), true));
-}
 
 uint64_t pieceSize(const MetaInfo& m, size_t index) {
     uint64_t start = uint64_t(index) * m.pieceLength;
@@ -67,16 +56,12 @@ uint64_t bytesHave(const MetaInfo& m, const std::vector<bool>& have) {
     return total;
 }
 
-uint64_t bytesLeft(const MetaInfo& m, const std::vector<bool>& have) {
-    return m.totalLength - bytesHave(m, have);
-}
-
 int secondsToWait(const AnnounceResult& r) {
-    if (r.peers.empty()) return kMinWaitSeconds;
+    if (r.peers.empty()) return kMinReannounceSeconds;
     if (r.minInterval > 0) {
-        return int(std::max<uint32_t>(r.minInterval, uint32_t(kMinWaitSeconds)));
+        return int(std::max<uint32_t>(r.minInterval, uint32_t(kMinReannounceSeconds)));
     }
-    return int(std::clamp<uint32_t>(r.interval, uint32_t(kMinWaitSeconds), uint32_t(kMaxWaitSeconds)));
+    return int(std::clamp<uint32_t>(r.interval, uint32_t(kMinReannounceSeconds), uint32_t(kMaxReannounceSeconds)));
 }
 
 bool isSupportedTracker(const std::string& url) {
@@ -85,24 +70,18 @@ bool isSupportedTracker(const std::string& url) {
         || url.rfind("udp://", 0) == 0;
 }
 
-// ============================================================================
-// Resume Recheck
-// ============================================================================
-
-void markPiecesAlreadyOnDisk(const MetaInfo& m, const Storage& storage, std::vector<bool>& have) {
-    if (!storage.hadExistingFiles()) return;
-
-    std::cout << "checking the files already on disk...\n";
-    auto lastPrint = SteadyClock::now();
-
-    size_t good = recheckPieces(m, storage, have, [&](size_t checked, size_t total) {
-        auto now = SteadyClock::now();
-        if (checked != total && now - lastPrint < std::chrono::seconds(1)) return;
-        lastPrint = now;
-        std::cout << "\rchecked " << checked << '/' << total << "   " << std::flush;
-    });
-
-    std::cout << "\nfound " << good << " of " << have.size() << " pieces already on disk\n";
+std::string formatEta(int64_t seconds) {
+    if (seconds < 0) return "--:--";
+    const int64_t h = seconds / 3600;
+    const int64_t m = (seconds % 3600) / 60;
+    const int64_t s = seconds % 60;
+    std::ostringstream oss;
+    if (h > 0) {
+        oss << h << ':' << std::setw(2) << std::setfill('0') << m << ':' << std::setw(2) << s;
+    } else {
+        oss << m << ':' << std::setw(2) << std::setfill('0') << s;
+    }
+    return oss.str();
 }
 
 // ============================================================================
@@ -110,18 +89,21 @@ void markPiecesAlreadyOnDisk(const MetaInfo& m, const Storage& storage, std::vec
 // ============================================================================
 
 struct TrackerBatchResult {
-    AnnounceResult merged;
+    AnnounceResult           merged;
     std::vector<std::string> succeededTrackers;
 };
 
-std::optional<TrackerBatchResult> announceToTrackers(const MetaInfo& m, const AnnounceParams& ap) {
+template <typename LogFn>
+std::optional<TrackerBatchResult> announceToTrackers(const MetaInfo& m, const AnnounceParams& ap,
+                                                     const std::atomic<bool>& stopFlag,
+                                                     LogFn&& log) {
     std::vector<std::string> supported;
     supported.reserve(m.trackers.size());
     for (const auto& t : m.trackers) {
         if (isSupportedTracker(t)) {
             supported.push_back(t);
         } else {
-            std::cout << t << ": skipped (not an http or udp address)\n";
+            log(t + ": skipped (not an http or udp address)");
         }
     }
     if (supported.empty()) return std::nullopt;
@@ -133,7 +115,7 @@ std::optional<TrackerBatchResult> announceToTrackers(const MetaInfo& m, const An
     std::atomic<bool> enoughPeers{ false };
 
     auto workerFn = [&] {
-        while (!gStopRequested.load(std::memory_order_relaxed) &&
+        while (!stopFlag.load(std::memory_order_relaxed) &&
                !enoughPeers.load(std::memory_order_relaxed)) {
             size_t i = nextIdx.fetch_add(1, std::memory_order_relaxed);
             if (i >= supported.size()) break;
@@ -159,14 +141,14 @@ std::optional<TrackerBatchResult> announceToTrackers(const MetaInfo& m, const An
                         ++added;
                     }
                 }
-                std::cout << url << ": " << r.peers.size() << " peers (" << added << " new)\n";
+                log(url + ": " + std::to_string(r.peers.size()) + " peers (" + std::to_string(added) + " new)");
 
                 if (out.merged.peers.size() >= kEnoughPeers) {
                     enoughPeers.store(true, std::memory_order_relaxed);
                 }
             } catch (const std::exception& e) {
                 std::lock_guard<std::mutex> lock(mergeMutex);
-                std::cout << url << ": " << e.what() << '\n';
+                log(url + ": " + e.what());
             }
         }
     };
@@ -217,145 +199,337 @@ void sayGoodbye(const std::vector<std::string>& trackers, const MetaInfo& m,
     }
 }
 
-// ============================================================================
-// Download Round & Orchestration
-// ============================================================================
-
-void downloadRound(const AnnounceResult& r, const MetaInfo& m, const PeerId& myId,
-                   Storage& storage, std::vector<bool>& have) {
-    const auto roundStart = SteadyClock::now();
-    auto lastPrint = roundStart;
-    uint64_t bytesInRound = 0;
-
-    auto progress = [&](uint32_t pieceIdx, size_t done, size_t total) {
-        bytesInRound += pieceSize(m, pieceIdx);
-        auto now = SteadyClock::now();
-        if (done != total && now - lastPrint < std::chrono::seconds(1)) return;
-        lastPrint = now;
-
-        double elapsed = std::chrono::duration<double>(now - roundStart).count();
-        double mbPerSec = elapsed > 0.05
-            ? double(bytesInRound) / (1024.0 * 1024.0 * elapsed)
-            : 0.0;
-        std::cout << "\rpieces " << done << '/' << total
-                  << " (" << (done * 100 / total) << "%) "
-                  << (int(mbPerSec * 10) / 10.0) << " MB/s   " << std::flush;
-    };
-
-    size_t activePeers      = 0;
-    size_t unreachablePeers = 0;
-    size_t droppedPeers     = 0;
-
-    auto report = [&](const PeerReport& rep) {
-        if (rep.pieces > 0) {
-            ++activePeers;
-            std::cout << '\n' << rep.peer.ip << ':' << rep.peer.port
-                      << " gave us " << rep.pieces << " pieces\n";
-        } else if (!rep.error.empty()) {
-            if (rep.error.find("[while connecting]") != std::string::npos) {
-                ++unreachablePeers;
-            } else {
-                ++droppedPeers;
-            }
-        }
-    };
-
-    auto shouldStop = [] { return gStopRequested.load(std::memory_order_relaxed); };
-
-    std::cout << "trying " << r.peers.size() << " peers, up to " << kMaxConnections << " at a time\n";
-    size_t got = downloadFromPeers(r.peers, m, myId, storage, have, progress, report, shouldStop, kMaxConnections);
-    std::cout << "\nround summary: " << got << " pieces from " << activePeers << " peers"
-              << " (" << unreachablePeers << " unreachable, " << droppedPeers << " dropped/choked)\n";
-}
-
-bool downloadTorrent(const MetaInfo& m, Storage& storage, std::vector<bool>& have) {
-    AnnounceParams ap;
-    ap.peerId = makePeerId();
-
-    const uint64_t initialHaveBytes = bytesHave(m, have);
-    std::unordered_set<std::string> contactedTrackers;
-    int stalledRounds = 0;
-
-    for (int round = 1;
-         round <= kMaxRounds && !isComplete(have) && !gStopRequested.load(std::memory_order_relaxed);
-         ++round) {
-        const size_t before = countHave(have);
-        const uint64_t currentHave = bytesHave(m, have);
-        ap.downloaded = currentHave > initialHaveBytes ? (currentHave - initialHaveBytes) : 0;
-        ap.left       = m.totalLength - currentHave;
-        ap.event      = (round == 1) ? AnnounceEvent::Started : AnnounceEvent::None;
-
-        int wait = kSecondsWhenNoTracker;
-        if (auto batch = announceToTrackers(m, ap)) {
-            for (const auto& t : batch->succeededTrackers) {
-                contactedTrackers.insert(t);
-            }
-            if (!batch->merged.peers.empty()) {
-                downloadRound(batch->merged, m, ap.peerId, storage, have);
-            }
-            wait = secondsToWait(batch->merged);
-        }
-
-        const size_t after = countHave(have);
-        stalledRounds = (after > before) ? 0 : stalledRounds + 1;
-
-        if (isComplete(have) || gStopRequested.load(std::memory_order_relaxed) ||
-            round == kMaxRounds || stalledRounds >= kMaxStalledRounds) {
-            break;
-        }
-
-        std::cout << "round " << round << " of " << kMaxRounds << ": "
-                  << (have.size() - after) << " pieces left\n"
-                  << "Asking the tracker again in " << wait
-                  << " s (Ctrl+C to stop, you can resume later)\n";
-        sleepUnlessStopped(wait);
-    }
-
-    const bool complete = isComplete(have);
-    const uint64_t finalHave = bytesHave(m, have);
-    ap.downloaded = finalHave > initialHaveBytes ? (finalHave - initialHaveBytes) : 0;
-    ap.left       = m.totalLength - finalHave;
-
-    std::vector<std::string> goodbyeList(contactedTrackers.begin(), contactedTrackers.end());
-    sayGoodbye(goodbyeList, m, ap, complete);
-
-    const size_t haveCount = countHave(have);
-    if (complete) {
-        std::cout << "download complete\n";
-    } else if (gStopRequested.load(std::memory_order_relaxed)) {
-        std::cout << "stopped. " << haveCount << " of " << have.size()
-                  << " pieces are saved. Run again to resume.\n";
-    } else if (stalledRounds >= kMaxStalledRounds) {
-        std::cout << "giving up: no new pieces in " << kMaxStalledRounds << " rounds. "
-                  << haveCount << " of " << have.size() << " pieces are saved. Try again later.\n";
-    } else {
-        std::cout << "incomplete: " << haveCount << " of " << have.size()
-                  << " pieces. Run again to continue...\n";
-    }
-
-    return complete;
-}
-
 } // namespace
 
 // ============================================================================
-// Public API
+// TorrentSession Implementation
 // ============================================================================
 
+const char* torrentStateName(TorrentState state) {
+    switch (state) {
+    case TorrentState::Idle:        return "Idle";
+    case TorrentState::Checking:    return "Checking";
+    case TorrentState::Downloading: return "Downloading";
+    case TorrentState::Paused:      return "Paused";
+    case TorrentState::Completed:   return "Completed";
+    case TorrentState::Error:       return "Error";
+    default:                        return "Unknown";
+    }
+}
+
+TorrentSession::TorrentSession(MetaInfo m, Storage& storage, size_t maxConnections)
+    : meta_(std::move(m)), storage_(storage), maxConnections_(std::max<size_t>(maxConnections, 1)) {
+    stats_.name        = meta_.name;
+    stats_.piecesTotal = meta_.pieceHashes.size();
+    stats_.totalBytes  = meta_.totalLength;
+}
+
+TorrentSession::~TorrentSession() {
+    requestStop();
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+}
+
+void TorrentSession::start() {
+    if (worker_.joinable()) return;
+    stopRequested_.store(false, std::memory_order_relaxed);
+    completed_.store(false, std::memory_order_relaxed);
+    worker_ = std::thread(&TorrentSession::run, this);
+}
+
+void TorrentSession::requestStop() {
+    stopRequested_.store(true, std::memory_order_relaxed);
+}
+
+bool TorrentSession::wait() {
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+    return completed_.load(std::memory_order_relaxed);
+}
+
+TorrentStats TorrentSession::snapshot() const {
+    std::lock_guard<std::mutex> lock(statsMutex_);
+    return stats_;
+}
+
+std::vector<std::string> TorrentSession::takeNewLogs() {
+    std::lock_guard<std::mutex> lock(statsMutex_);
+    std::vector<std::string> out(pendingLogs_.begin(), pendingLogs_.end());
+    pendingLogs_.clear();
+    return out;
+}
+
+void TorrentSession::pushLog(std::string line) {
+    std::lock_guard<std::mutex> lock(statsMutex_);
+    if (pendingLogs_.size() >= kMaxBufferedLogs) {
+        pendingLogs_.pop_front();
+    }
+    pendingLogs_.push_back(std::move(line));
+}
+
+void TorrentSession::run() {
+    try {
+        std::vector<bool> have(meta_.pieceHashes.size(), false);
+
+        // Phase 1: Fast resume or full SHA-1 recheck if files already exist on disk.
+        if (storage_.hadExistingFiles()) {
+            {
+                std::lock_guard<std::mutex> lock(statsMutex_);
+                stats_.state      = TorrentState::Checking;
+                stats_.statusText = "Checking files on disk...";
+            }
+            bool usedFast = false;
+            size_t good = restoreOrRecheck(meta_, storage_, have, [&](size_t checked, size_t total) {
+                std::lock_guard<std::mutex> lock(statsMutex_);
+                stats_.piecesDone = checked;
+                stats_.statusText = "Checked " + std::to_string(checked) + "/" + std::to_string(total);
+            }, &usedFast);
+
+            const uint64_t doneBytes = bytesHave(meta_, have);
+            {
+                std::lock_guard<std::mutex> lock(statsMutex_);
+                stats_.piecesDone     = good;
+                stats_.bytesDone      = doneBytes;
+                stats_.usedFastResume = usedFast;
+            }
+            pushLog(std::string(usedFast ? "fast-resumed " : "verified ")
+                    + std::to_string(good) + " of " + std::to_string(have.size()) + " pieces on disk");
+
+            if (good == have.size()) {
+                completed_.store(true, std::memory_order_relaxed);
+                std::lock_guard<std::mutex> lock(statsMutex_);
+                stats_.state      = TorrentState::Completed;
+                stats_.etaSeconds = 0;
+                stats_.statusText = "Already complete";
+                return;
+            }
+        }
+
+        // Phase 2: Continuous swarm + live background tracker re-announcing.
+        const PeerId   myId             = makePeerId();
+        const uint64_t initialHaveBytes = bytesHave(meta_, have);
+        std::atomic<uint64_t> liveBytesDone{ initialHaveBytes };
+        std::atomic<bool>     swarmDone{ false };
+
+        PeerFeeder feeder;
+        std::mutex trackersMutex;
+        std::unordered_set<std::string> contactedTrackers;
+
+        {
+            std::lock_guard<std::mutex> lock(statsMutex_);
+            stats_.state      = TorrentState::Downloading;
+            stats_.statusText = "Announcing to trackers...";
+        }
+
+        auto logFn = [&](std::string msg) { pushLog(std::move(msg)); };
+
+        // Background tracker thread keeps feeding new peers while warm connections stay alive.
+        std::thread trackerThread([&] {
+            bool firstAnnounce = true;
+            std::unordered_set<std::string> uniquePeers;
+
+            while (!stopRequested_.load(std::memory_order_relaxed) &&
+                   !swarmDone.load(std::memory_order_relaxed)) {
+                AnnounceParams ap;
+                ap.peerId     = myId;
+                const uint64_t current = liveBytesDone.load(std::memory_order_relaxed);
+                ap.downloaded = current > initialHaveBytes ? (current - initialHaveBytes) : 0;
+                ap.left       = meta_.totalLength > current ? (meta_.totalLength - current) : 0;
+                ap.event      = firstAnnounce ? AnnounceEvent::Started : AnnounceEvent::None;
+                firstAnnounce = false;
+
+                int waitSec = kSecondsWhenNoTracker;
+                if (auto batch = announceToTrackers(meta_, ap, stopRequested_, logFn)) {
+                    {
+                        std::lock_guard<std::mutex> lock(trackersMutex);
+                        for (const auto& t : batch->succeededTrackers) {
+                            contactedTrackers.insert(t);
+                        }
+                    }
+                    for (const auto& p : batch->merged.peers) {
+                        uniquePeers.insert(p.ip + ":" + std::to_string(p.port));
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(statsMutex_);
+                        stats_.knownPeers = uniquePeers.size();
+                    }
+                    if (!batch->merged.peers.empty()) {
+                        feeder.push(batch->merged.peers);
+                    }
+                    waitSec = secondsToWait(batch->merged);
+                }
+
+                // Wait for the next announce interval (waking immediately on stop or completion).
+                const auto deadline = SteadyClock::now() + std::chrono::seconds(waitSec);
+                while (!stopRequested_.load(std::memory_order_relaxed) &&
+                       !swarmDone.load(std::memory_order_relaxed) &&
+                       SteadyClock::now() < deadline) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(kSleepPollMs));
+                }
+            }
+            feeder.close();
+        });
+
+        // Live throughput / ETA state (updated on io_context thread).
+        const auto downloadStart = SteadyClock::now();
+        auto lastResumeSave      = downloadStart;
+        uint64_t sessionBytes    = 0;
+
+        auto progress = [&](uint32_t pieceIdx, size_t done, size_t total) {
+            const uint64_t pBytes  = pieceSize(meta_, pieceIdx);
+            sessionBytes          += pBytes;
+            const uint64_t nowHave = initialHaveBytes + sessionBytes;
+            liveBytesDone.store(nowHave, std::memory_order_relaxed);
+
+            const auto now       = SteadyClock::now();
+            const double elapsed = std::chrono::duration<double>(now - downloadStart).count();
+            const double bps     = elapsed > 0.25 ? double(sessionBytes) / elapsed : 0.0;
+            const uint64_t rem   = meta_.totalLength > nowHave ? (meta_.totalLength - nowHave) : 0;
+            const int64_t eta    = (bps > 1.0) ? int64_t(double(rem) / bps) : -1;
+
+            {
+                std::lock_guard<std::mutex> lock(statsMutex_);
+                stats_.piecesDone  = done;
+                stats_.bytesDone   = nowHave;
+                stats_.downloadBps = bps;
+                stats_.etaSeconds  = (done == total) ? 0 : eta;
+                stats_.statusText  = "Downloading";
+            }
+
+            // Periodically checkpoint fast-resume state so crashes don't force a full rehash.
+            if (done == total || now - lastResumeSave >= std::chrono::seconds(kResumeSaveIntervalSec)) {
+                lastResumeSave = now;
+                saveResumeState(meta_, storage_, have);
+            }
+        };
+
+        auto report = [&](const PeerReport& rep) {
+            if (rep.pieces > 0) {
+                pushLog(rep.peer.ip + ":" + std::to_string(rep.peer.port)
+                        + " gave us " + std::to_string(rep.pieces) + " pieces");
+            }
+        };
+
+        auto onActivePeers = [&](size_t active) {
+            std::lock_guard<std::mutex> lock(statsMutex_);
+            stats_.activePeers = active;
+        };
+
+        auto shouldStop = [&] { return stopRequested_.load(std::memory_order_relaxed); };
+
+        downloadFromPeers(
+            {}, meta_, myId, storage_, have,
+            progress, report, shouldStop, maxConnections_,
+            &feeder, onActivePeers);
+
+        swarmDone.store(true, std::memory_order_relaxed);
+        feeder.close();
+        if (trackerThread.joinable()) {
+            trackerThread.join();
+        }
+
+        // Persist final fast-resume state before saying goodbye to trackers.
+        const size_t doneCount = size_t(std::count(have.begin(), have.end(), true));
+        const bool   done      = (doneCount == have.size());
+        if (doneCount > 0) {
+            saveResumeState(meta_, storage_, have);
+        }
+
+        AnnounceParams finalAp;
+        finalAp.peerId     = myId;
+        const uint64_t end = bytesHave(meta_, have);
+        finalAp.downloaded = end > initialHaveBytes ? (end - initialHaveBytes) : 0;
+        finalAp.left       = meta_.totalLength > end ? (meta_.totalLength - end) : 0;
+
+        std::vector<std::string> goodbyeList;
+        {
+            std::lock_guard<std::mutex> lock(trackersMutex);
+            goodbyeList.assign(contactedTrackers.begin(), contactedTrackers.end());
+        }
+        sayGoodbye(goodbyeList, meta_, finalAp, done);
+
+        completed_.store(done, std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> lock(statsMutex_);
+            stats_.piecesDone  = doneCount;
+            stats_.bytesDone   = end;
+            stats_.activePeers = 0;
+            stats_.downloadBps = 0.0;
+            stats_.state       = done ? TorrentState::Completed : TorrentState::Paused;
+            stats_.etaSeconds  = done ? 0 : -1;
+            stats_.statusText  = done ? "Download complete" : "Paused / stopped";
+        }
+    } catch (const std::exception& e) {
+        std::lock_guard<std::mutex> lock(statsMutex_);
+        stats_.state      = TorrentState::Error;
+        stats_.statusText = e.what();
+    }
+}
+
+// ============================================================================
+// Legacy CLI Entry Points
+// ============================================================================
+
+// Async-signal-safe: only touches a lock-free atomic flag.
 void requestStop() {
-    gStopRequested.store(true, std::memory_order_relaxed);
+    gGlobalStopRequested.store(true, std::memory_order_relaxed);
 }
 
 bool runDownload(const MetaInfo& m, Storage& storage) {
-    gStopRequested.store(false, std::memory_order_relaxed);
+    gGlobalStopRequested.store(false, std::memory_order_relaxed);
 
-    std::vector<bool> have(m.pieceHashes.size(), false);
-    markPiecesAlreadyOnDisk(m, storage, have);
-    if (isComplete(have)) {
-        std::cout << "download already complete\n";
-        return true;
+    TorrentSession session(m, storage, kMaxConnectionsDefault);
+    session.start();
+
+    for (;;) {
+        if (gGlobalStopRequested.load(std::memory_order_relaxed)) {
+            session.requestStop();
+        }
+
+        for (const auto& line : session.takeNewLogs()) {
+            std::cout << "\r" << line << "                    \n";
+        }
+
+        const TorrentStats st = session.snapshot();
+        if (st.state == TorrentState::Completed ||
+            st.state == TorrentState::Paused ||
+            st.state == TorrentState::Error) {
+            break;
+        }
+
+        if (st.state == TorrentState::Checking) {
+            std::cout << "\r" << st.statusText << "   " << std::flush;
+        } else if (st.state == TorrentState::Downloading) {
+            const size_t pct  = st.piecesTotal ? (st.piecesDone * 100 / st.piecesTotal) : 0;
+            const double mbps = st.downloadBps / (1024.0 * 1024.0);
+            std::cout << "\rpieces " << st.piecesDone << '/' << st.piecesTotal
+                      << " (" << pct << "%) "
+                      << std::fixed << std::setprecision(1) << mbps << " MB/s"
+                      << " | peers " << st.activePeers << '/' << st.knownPeers
+                      << " | ETA " << formatEta(st.etaSeconds) << "   " << std::flush;
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(kCliRefreshMs));
     }
-    return downloadTorrent(m, storage, have);
+
+    const bool ok = session.wait();
+    for (const auto& line : session.takeNewLogs()) {
+        std::cout << "\n" << line;
+    }
+
+    const TorrentStats finalSt = session.snapshot();
+    std::cout << "\n";
+    if (ok) {
+        std::cout << "download complete\n";
+    } else if (finalSt.state == TorrentState::Error) {
+        std::cout << "error: " << finalSt.statusText << "\n";
+    } else {
+        std::cout << "stopped. " << finalSt.piecesDone << " of " << finalSt.piecesTotal
+                  << " pieces are saved. Run again to resume.\n";
+    }
+    return ok;
 }
 
 } // namespace wirehaul
