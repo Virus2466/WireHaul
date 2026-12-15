@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -44,6 +46,43 @@ using ProgressFn    = std::function<void(uint32_t pieceIndex, size_t piecesDone,
 using PeerReportFn  = std::function<void(const PeerReport&)>;
 using StopFn        = std::function<bool()>;
 using ActivePeersFn = std::function<void(size_t activePeers)>;
+
+
+
+class ConnectionLimiter{
+    public:
+        explicit ConnectionLimiter(size_t maxConnections)
+            : limit_(std::max<size_t>(maxConnections,1)){}
+
+
+        bool tryAcquire(){
+            size_t cur = active_.load(std::memory_order_relaxed);
+            while(cur < limit_){
+                if(active_.compare_exchange_weak(
+                    cur , cur + 1,std::memory_order_acq_rel, std::memory_order_relaxed
+                )){
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void release(){
+            active_.fetch_sub(1,std::memory_order_acq_rel);
+        }
+
+        size_t active() const {return active_.load(std::memory_order_relaxed);}
+        size_t limit() const { return limit_;}
+
+    private:
+        size_t              limit_;
+        std::atomic<size_t> active_{ 0 };
+
+};
+
+
+
+
 
 // Thread-safe queue for injecting freshly announced peers into a running swarm
 // without tearing down existing warm connections.
