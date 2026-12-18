@@ -1,58 +1,194 @@
+#include <atomic>
+#include <chrono>
 #include <csignal>
 #include <filesystem>
-#include <fstream>
+#include <iomanip>
 #include <iostream>
-#include <iterator>
-#include <optional>
+#include <sstream>
 #include <string>
+#include <thread>
+#include <vector>
 
-#include "Downloader.hpp"
-#include "Metainfo.hpp"
-#include "Storage.hpp"
+#include "SessionManager.hpp"
+
+namespace {
+
+std::atomic<bool> gStop{ false };
 
 extern "C" void onCtrlC(int) {
-	wirehaul::requestStop();
+    gStop.store(true, std::memory_order_relaxed);
 }
 
+struct CliOptions {
+    std::vector<std::filesystem::path> torrentFiles;
+    std::filesystem::path              downloadDir    = "downloads";
+    size_t                             maxConnections = 60;
+    uint16_t                           port           = 6881;
+    bool                               quiet          = false;
+    bool                               showHelp       = false;
+};
 
-std::optional<std::string> readFile(const char* path) 
-{
-	std::ifstream f(path, std::ios::binary);
-	if (!f) return std::nullopt;
-	return std::string((std::istreambuf_iterator<char>(f)), {});
+void printUsage() {
+    std::cout
+        << "usage: wirehaul [options] <file1.torrent> [file2.torrent ...]\n"
+        << "options:\n"
+        << "  -o, --output <dir>            download folder (default: downloads)\n"
+        << "  -c, --max-connections <N>     shared global peer limit (default: 60)\n"
+        << "  -p, --port <N>                listening/announced port (default: 6881)\n"
+        << "  -q, --quiet                   hide per-tracker and per-peer log lines\n"
+        << "  -h, --help                    show this help\n";
 }
 
+bool parseArgs(int argc, char** argv, CliOptions& opts) {
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "-h" || arg == "--help") {
+            opts.showHelp = true;
+            return true;
+        }
+        if (arg == "-q" || arg == "--quiet") {
+            opts.quiet = true;
+            continue;
+        }
+        if ((arg == "-o" || arg == "--output") && i + 1 < argc) {
+            opts.downloadDir = argv[++i];
+            continue;
+        }
+        if ((arg == "-c" || arg == "--max-connections") && i + 1 < argc) {
+            opts.maxConnections = std::stoul(argv[++i]);
+            continue;
+        }
+        if ((arg == "-p" || arg == "--port") && i + 1 < argc) {
+            unsigned long p = std::stoul(argv[++i]);
+            if (p < 1 || p > 65535) {
+                std::cerr << "error: port must be between 1 and 65535\n";
+                return false;
+            }
+            opts.port = uint16_t(p);
+            continue;
+        }
+        if (!arg.empty() && arg[0] == '-') {
+            std::cerr << "unknown option: " << arg << "\n";
+            return false;
+        }
+        opts.torrentFiles.emplace_back(arg);
+    }
 
-void printTorrentInfo(const wirehaul::MetaInfo& m) 
-{
-	std::cout << "name:         " << m.name
-		<< "\nsize:         " << m.totalLength
-		<< "\npiece length: " << m.pieceLength
-		<< "\npieces:       " << m.pieceHashes.size()
-		<< "\nfiles:        " << m.files.size()
-		<< "\ninfohash:     " << wirehaul::toHex(m.infoHash) << '\n';
-	for (const auto& t : m.trackers) std::cout << "tracker:      " << t << '\n';
+    // Backwards-compatible fallback: `wirehaul file.torrent output_dir`
+    if (opts.torrentFiles.size() == 2 &&
+        opts.torrentFiles[1].extension() != ".torrent" &&
+        opts.downloadDir == "downloads") {
+        opts.downloadDir = opts.torrentFiles[1];
+        opts.torrentFiles.pop_back();
+    }
+
+    return !opts.torrentFiles.empty();
 }
 
+std::string formatEta(int64_t seconds) {
+    if (seconds < 0) return "--:--";
+    const int64_t h = seconds / 3600;
+    const int64_t m = (seconds % 3600) / 60;
+    const int64_t s = seconds % 60;
+    std::ostringstream oss;
+    if (h > 0) {
+        oss << h << ':' << std::setw(2) << std::setfill('0') << m << ':' << std::setw(2) << s;
+    } else {
+        oss << m << ':' << std::setw(2) << std::setfill('0') << s;
+    }
+    return oss.str();
+}
 
-int main(int argc, char** argv) 
-{
-	if (argc < 2) { std::cerr << "usage: wirehaul <file.torrent> [download folder]\n"; return 1; }
+} // namespace
 
-	auto torrentBytes = readFile(argv[1]);
-	if (!torrentBytes) { std::cerr << "cannot open " << argv[1] << '\n'; return 1; }
-	std::filesystem::path downloadDir = argc > 2 ? argv[2] : "downloads";
-	std::signal(SIGINT, onCtrlC);                   
+int main(int argc, char** argv) {
+    CliOptions opts;
+    try {
+        if (!parseArgs(argc, argv, opts)) {
+            printUsage();
+            return 1;
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "argument error: " << e.what() << "\n";
+        printUsage();
+        return 1;
+    }
 
-	try {
-		auto m = wirehaul::parseMetainfo(*torrentBytes);
-		printTorrentInfo(m);
+    if (opts.showHelp) {
+        printUsage();
+        return 0;
+    }
 
-		wirehaul::Storage storage(m, downloadDir);   
-		return wirehaul::runDownload(m, storage) ? 0 : 2;
-	}
-	catch (const std::exception& e) {
-		std::cerr << "error: " << e.what() << '\n';
-		return 1;
-	}
+    std::signal(SIGINT, onCtrlC);
+
+    try {
+        wirehaul::SessionManagerConfig cfg;
+        cfg.maxTotalConnections   = opts.maxConnections;
+        cfg.maxConnectionsPerItem = std::min<size_t>(opts.maxConnections, 40);
+        cfg.listenPort            = opts.port;
+
+        wirehaul::SessionManager manager(cfg);
+        for (const auto& file : opts.torrentFiles) {
+            const size_t id = manager.addTorrent(file, opts.downloadDir);
+            std::cout << "added #" << id << ": " << file.filename().string()
+                      << " -> " << opts.downloadDir.string() << "\n";
+        }
+
+        while (manager.anyRunning()) {
+            if (gStop.load(std::memory_order_relaxed)) {
+                manager.stopAll();
+            }
+
+            if (!opts.quiet) {
+                for (const auto& line : manager.takeAllLogs()) {
+                    std::cout << "\r" << line << "                    \n";
+                }
+            } else {
+                (void)manager.takeAllLogs();
+            }
+
+            const auto snaps = manager.snapshots();
+            double   totalBps  = 0.0;
+            uint64_t totalDone = 0;
+            uint64_t totalSize = 0;
+            size_t   doneCount = 0;
+            int64_t  maxEta    = -1;
+
+            for (const auto& s : snaps) {
+                totalBps  += s.stats.downloadBps;
+                totalDone += s.stats.bytesDone;
+                totalSize += s.stats.totalBytes;
+                if (s.stats.state == wirehaul::TorrentState::Completed) ++doneCount;
+                if (s.stats.etaSeconds > maxEta) maxEta = s.stats.etaSeconds;
+            }
+
+            const double pct  = totalSize ? (100.0 * double(totalDone) / double(totalSize)) : 0.0;
+            const double mbps = totalBps / (1024.0 * 1024.0);
+            std::cout << "\r[" << doneCount << '/' << snaps.size() << " done] "
+                      << std::fixed << std::setprecision(1) << pct << "% | "
+                      << mbps << " MB/s | conns "
+                      << manager.activeConnections() << '/' << manager.maxConnections()
+                      << " | ETA " << formatEta(maxEta) << "   " << std::flush;
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+
+        manager.waitAll();
+        std::cout << "\n";
+
+        for (const auto& s : manager.snapshots()) {
+            std::cout << "#" << s.id << " " << s.stats.name << ": "
+                      << wirehaul::torrentStateName(s.stats.state)
+                      << " (" << s.stats.piecesDone << '/' << s.stats.piecesTotal << " pieces)";
+            if (s.stats.state == wirehaul::TorrentState::Error) {
+                std::cout << " — " << s.stats.statusText;
+            }
+            std::cout << "\n";
+        }
+
+        return manager.allCompleted() ? 0 : 2;
+    } catch (const std::exception& e) {
+        std::cerr << "error: " << e.what() << "\n";
+        return 1;
+    }
 }
