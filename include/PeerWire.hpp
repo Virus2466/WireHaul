@@ -47,42 +47,34 @@ using PeerReportFn  = std::function<void(const PeerReport&)>;
 using StopFn        = std::function<bool()>;
 using ActivePeersFn = std::function<void(size_t activePeers)>;
 
+// Lock-free global connection budget shared across multiple concurrent TorrentSessions.
+class ConnectionLimiter {
+public:
+    explicit ConnectionLimiter(size_t maxConnections)
+        : limit_(std::max<size_t>(maxConnections, 1)) {}
 
-
-class ConnectionLimiter{
-    public:
-        explicit ConnectionLimiter(size_t maxConnections)
-            : limit_(std::max<size_t>(maxConnections,1)){}
-
-
-        bool tryAcquire(){
-            size_t cur = active_.load(std::memory_order_relaxed);
-            while(cur < limit_){
-                if(active_.compare_exchange_weak(
-                    cur , cur + 1,std::memory_order_acq_rel, std::memory_order_relaxed
-                )){
-                    return true;
-                }
+    bool tryAcquire() {
+        size_t cur = active_.load(std::memory_order_relaxed);
+        while (cur < limit_) {
+            if (active_.compare_exchange_weak(
+                    cur, cur + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                return true;
             }
-            return false;
-        }
+        }   
+        return false;
+    }
 
-        void release(){
-            active_.fetch_sub(1,std::memory_order_acq_rel);
-        }
+     void release() {
+        active_.fetch_sub(1, std::memory_order_acq_rel);
+    }
 
-        size_t active() const {return active_.load(std::memory_order_relaxed);}
-        size_t limit() const { return limit_;}
+    size_t active() const { return active_.load(std::memory_order_relaxed); }
+    size_t limit()  const { return limit_;}
 
-    private:
-        size_t              limit_;
-        std::atomic<size_t> active_{ 0 };
-
+private:
+    size_t              limit_;
+    std::atomic<size_t> active_{ 0 };
 };
-
-
-
-
 
 // Thread-safe queue for injecting freshly announced peers into a running swarm
 // without tearing down existing warm connections.
@@ -129,13 +121,14 @@ PeerSessionResult runPeerSession(const Peer& peer, const MetaInfo& m, const Peer
 std::vector<uint8_t> downloadPiece(const Peer& peer, const MetaInfo& m,
                                    const PeerId& myId, uint32_t pieceIndex);
 
-// Swarm download entry points (pass a PeerFeeder for continuous live re-announcing)
+// Swarm download entry points (pass PeerFeeder for live re-announce, ConnectionLimiter for shared cap)
 size_t downloadFromPeers(const std::vector<Peer>& peers, const MetaInfo& m, const PeerId& myId,
                          Storage& storage, std::vector<bool>& have,
                          const ProgressFn& progress, const PeerReportFn& report,
                          const StopFn& shouldStop, size_t maxConnections,
                          PeerFeeder* feeder = nullptr,
-                         const ActivePeersFn& onActivePeers = nullptr);
+                         const ActivePeersFn& onActivePeers = nullptr,
+                         ConnectionLimiter* globalLimiter = nullptr);
 
 size_t downloadFromPeer(const Peer& peer, const MetaInfo& m, const PeerId& myId,
                         Storage& storage, std::vector<bool>& have,

@@ -217,8 +217,13 @@ const char* torrentStateName(TorrentState state) {
     }
 }
 
-TorrentSession::TorrentSession(MetaInfo m, Storage& storage, size_t maxConnections)
-    : meta_(std::move(m)), storage_(storage), maxConnections_(std::max<size_t>(maxConnections, 1)) {
+TorrentSession::TorrentSession(MetaInfo m, Storage& storage, size_t maxConnections,
+                               ConnectionLimiter* globalLimiter, uint16_t listenPort)
+    : meta_(std::move(m)),
+      storage_(storage),
+      maxConnections_(std::max<size_t>(maxConnections, 1)),
+      globalLimiter_(globalLimiter),
+      listenPort_(listenPort) {
     stats_.name        = meta_.name;
     stats_.piecesTotal = meta_.pieceHashes.size();
     stats_.totalBytes  = meta_.totalLength;
@@ -232,9 +237,13 @@ TorrentSession::~TorrentSession() {
 }
 
 void TorrentSession::start() {
-    if (worker_.joinable()) return;
+    if (running_.load(std::memory_order_relaxed)) return;
+    if (worker_.joinable()) {
+        worker_.join(); // clean up prior paused/stopped run before resuming
+    }
     stopRequested_.store(false, std::memory_order_relaxed);
     completed_.store(false, std::memory_order_relaxed);
+    running_.store(true, std::memory_order_relaxed);
     worker_ = std::thread(&TorrentSession::run, this);
 }
 
@@ -270,11 +279,16 @@ void TorrentSession::pushLog(std::string line) {
 }
 
 void TorrentSession::run() {
+    struct RunningGuard {
+        std::atomic<bool>& flag;
+        ~RunningGuard() { flag.store(false, std::memory_order_relaxed); }
+    } runGuard{ running_ };
+
     try {
         std::vector<bool> have(meta_.pieceHashes.size(), false);
 
-        // Phase 1: Fast resume or full SHA-1 recheck if files already exist on disk.
-        if (storage_.hadExistingFiles()) {
+        // Phase 1: Fast resume or full SHA-1 recheck if files exist or resume file exists.
+        if (storage_.hadExistingFiles() || std::filesystem::exists(resumeFilePath(meta_, storage_))) {
             {
                 std::lock_guard<std::mutex> lock(statsMutex_);
                 stats_.state      = TorrentState::Checking;
@@ -325,7 +339,6 @@ void TorrentSession::run() {
 
         auto logFn = [&](std::string msg) { pushLog(std::move(msg)); };
 
-        // Background tracker thread keeps feeding new peers while warm connections stay alive.
         std::thread trackerThread([&] {
             bool firstAnnounce = true;
             std::unordered_set<std::string> uniquePeers;
@@ -334,6 +347,7 @@ void TorrentSession::run() {
                    !swarmDone.load(std::memory_order_relaxed)) {
                 AnnounceParams ap;
                 ap.peerId     = myId;
+                ap.port       = listenPort_;
                 const uint64_t current = liveBytesDone.load(std::memory_order_relaxed);
                 ap.downloaded = current > initialHaveBytes ? (current - initialHaveBytes) : 0;
                 ap.left       = meta_.totalLength > current ? (meta_.totalLength - current) : 0;
@@ -361,7 +375,6 @@ void TorrentSession::run() {
                     waitSec = secondsToWait(batch->merged);
                 }
 
-                // Wait for the next announce interval (waking immediately on stop or completion).
                 const auto deadline = SteadyClock::now() + std::chrono::seconds(waitSec);
                 while (!stopRequested_.load(std::memory_order_relaxed) &&
                        !swarmDone.load(std::memory_order_relaxed) &&
@@ -372,7 +385,6 @@ void TorrentSession::run() {
             feeder.close();
         });
 
-        // Live throughput / ETA state (updated on io_context thread).
         const auto downloadStart = SteadyClock::now();
         auto lastResumeSave      = downloadStart;
         uint64_t sessionBytes    = 0;
@@ -398,7 +410,6 @@ void TorrentSession::run() {
                 stats_.statusText  = "Downloading";
             }
 
-            // Periodically checkpoint fast-resume state so crashes don't force a full rehash.
             if (done == total || now - lastResumeSave >= std::chrono::seconds(kResumeSaveIntervalSec)) {
                 lastResumeSave = now;
                 saveResumeState(meta_, storage_, have);
@@ -420,9 +431,9 @@ void TorrentSession::run() {
         auto shouldStop = [&] { return stopRequested_.load(std::memory_order_relaxed); };
 
         downloadFromPeers(
-            {}, meta_, myId, storage_, have,
+            std::vector<Peer>{}, meta_, myId, storage_, have,
             progress, report, shouldStop, maxConnections_,
-            &feeder, onActivePeers);
+            &feeder, onActivePeers, globalLimiter_);
 
         swarmDone.store(true, std::memory_order_relaxed);
         feeder.close();
@@ -430,7 +441,6 @@ void TorrentSession::run() {
             trackerThread.join();
         }
 
-        // Persist final fast-resume state before saying goodbye to trackers.
         const size_t doneCount = size_t(std::count(have.begin(), have.end(), true));
         const bool   done      = (doneCount == have.size());
         if (doneCount > 0) {
@@ -439,6 +449,7 @@ void TorrentSession::run() {
 
         AnnounceParams finalAp;
         finalAp.peerId     = myId;
+        finalAp.port       = listenPort_;
         const uint64_t end = bytesHave(meta_, have);
         finalAp.downloaded = end > initialHaveBytes ? (end - initialHaveBytes) : 0;
         finalAp.left       = meta_.totalLength > end ? (meta_.totalLength - end) : 0;
@@ -469,10 +480,9 @@ void TorrentSession::run() {
 }
 
 // ============================================================================
-// Legacy CLI Entry Points
+// Legacy Single-Torrent CLI Entry Points
 // ============================================================================
 
-// Async-signal-safe: only touches a lock-free atomic flag.
 void requestStop() {
     gGlobalStopRequested.store(true, std::memory_order_relaxed);
 }

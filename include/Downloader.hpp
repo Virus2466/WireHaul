@@ -1,88 +1,88 @@
 #pragma once
 
-#include<atomic>
-#include<cstddef>
-#include<cstdint>
-#include<deque>
-#include<mutex>
-#include<string>
-#include<thread>
-#include<vector>
-
-
-
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
 
 #include "Metainfo.hpp"
+#include "PeerWire.hpp"
 #include "Storage.hpp"
 
 namespace wirehaul {
 
-	
-	enum class TorrentState{
-		Idle,
-		Checking,
-		Downloading,
-		Paused,
-		Completed,
-		Error
-	};
+enum class TorrentState {
+    Idle,
+    Checking,
+    Downloading,
+    Paused,
+    Completed,
+    Error
+};
 
-	const char* torrentState(TorrentState state);
+const char* torrentStateName(TorrentState state);
 
-	struct TorrentStats{
-		std::string name;
-		TorrentState state      = TorrentState::Idle;
-		size_t   piecesDone     = 0;
-		size_t   piecesTotal    = 0;
-		uint64_t totalBytes     = 0;
-		uint64_t bytesDone	    = 0;
-		double   downloadBps    = 0.0;
-		int64_t  etaSeconds     = -1; // -1 = unknown.x	
-		size_t   activePeers    = 0;
-		size_t   knownPeers     = 0;
-		bool 	 usedFastResume = false;	
-		std::string statusText;
-	};
+struct TorrentStats {
+    std::string  name;
+    TorrentState state          = TorrentState::Idle;
+    size_t       piecesDone     = 0;
+    size_t       piecesTotal    = 0;
+    uint64_t     bytesDone      = 0;
+    uint64_t     totalBytes     = 0;
+    double       downloadBps    = 0.0;
+    int64_t      etaSeconds     = -1; // -1 = unknown
+    size_t       activePeers    = 0;
+    size_t       knownPeers     = 0;
+    bool         usedFastResume = false;
+    std::string  statusText;
+};
 
-	class TorrentSession{
-		public:
-			TorrentSession(MetaInfo m , Storage& stroage , size_t maxConnections = 50);
-			~TorrentSession();
+// Self-contained, UI-ready torrent download controller.
+// Supports pause/resume, live stats snapshots, and an optional shared ConnectionLimiter.
+class TorrentSession {
+public:
+    TorrentSession(MetaInfo m, Storage& storage, size_t maxConnections = 50,
+                   ConnectionLimiter* globalLimiter = nullptr, uint16_t listenPort = 6881);
+    ~TorrentSession();
 
-			TorrentSession(const TorrentSession&) = delete;
-			TorrentSession& operator=(const TorrentSession&) = delete;
+    TorrentSession(const TorrentSession&) = delete;
+    TorrentSession& operator=(const TorrentSession&) = delete;
 
-			void start();
-			void requestStop();
-			bool wait();
+    void start();       // starts or resumes on its worker thread
+    void requestStop(); // signals pause/stop cleanly
+    bool wait();        // joins worker thread; returns true if download completed
 
-			TorrentStats snapshot() const;
-			std::vector<std::string> takeNewLogs();
+    bool isRunning() const { return running_.load(std::memory_order_relaxed); }
+    const MetaInfo& meta() const { return meta_; }
 
-		private:
-			void run();
-			void pushLog(std::string line);
+    TorrentStats snapshot() const;
+    std::vector<std::string> takeNewLogs();
 
-			MetaInfo                meta_;
-			Storage&                storage_;
-			size_t                  maxConnections_ = 50;
-			std::atomic<bool>       stopRequested_{false};
-			std::atomic<bool>       completed_{false};
-			std::thread             worker_;
+private:
+    void run();
+    void pushLog(std::string line);
 
-			mutable std::mutex      statsMutex_;
-			TorrentStats            stats_;
-			std::deque<std::string> pendingLogs_;
+    MetaInfo                meta_;
+    Storage&                storage_;
+    size_t                  maxConnections_ = 50;
+    ConnectionLimiter*      globalLimiter_  = nullptr;
+    uint16_t                listenPort_     = 6881;
+    std::atomic<bool>       stopRequested_{ false };
+    std::atomic<bool>       running_{ false };
+    std::atomic<bool>       completed_{ false };
+    std::thread             worker_;
 
-	};
+    mutable std::mutex      statsMutex_;
+    TorrentStats            stats_;
+    std::deque<std::string> pendingLogs_;
+};
 
-
-
-
-	void requestStop();
-
-	// this runs the whole download: checks what is already on disk, asks the trackers for peers,
-	// downloads from them and asks again later. Gives back true if every piece is on disk at the end
-	bool runDownload(const MetaInfo& m, Storage& storage);
+// Legacy single-torrent CLI helpers.
+void requestStop();
+bool runDownload(const MetaInfo& m, Storage& storage);
 
 } // namespace wirehaul
