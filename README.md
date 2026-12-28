@@ -1,10 +1,10 @@
-&lt;p align=&quot;center&quot;&gt;
-  &lt;img src=&quot;assets/wirehaul-logo-dark.svg&quot; alt=&quot;WireHaul&quot; width=&quot;480&quot; /&gt;
-&lt;/p&gt;
+<p align="center">
+<img src="assets/wirehaul-logo-dark.svg" alt="WireHaul" width="480" />
+</p>
 
-&lt;p align=&quot;center&quot;&gt;
-  A BitTorrent client built from scratch in C++.
-&lt;/p&gt;
+<p align="center">
+A BitTorrent client built from scratch in C++20.
+</p>
 
 WireHaul implements the core BitTorrent protocol stack from the ground up—Bencode parsing, SHA-1 hashing, HTTP/HTTPS and UDP trackers, an asynchronous C++20 Asio coroutine swarm, sparse file storage, fast resume, and multi-torrent session management—relying only on `libcurl` and standalone `Asio`.
 
