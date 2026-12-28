@@ -160,6 +160,7 @@ std::vector<ManagedTorrentSnapshot> SessionManager::snapshots() const {
     return out;
 }
 
+
 std::vector<std::string> SessionManager::takeAllLogs() {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<std::string> out;

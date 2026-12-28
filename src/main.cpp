@@ -176,6 +176,12 @@ int main(int argc, char** argv) {
         manager.waitAll();
         std::cout << "\n";
 
+		if (!opts.quiet) {
+    		for (const auto& line : manager.takeAllLogs()) {
+        		std::cout << line << "\n";
+    		}		
+		}
+
         for (const auto& s : manager.snapshots()) {
             std::cout << "#" << s.id << " " << s.stats.name << ": "
                       << wirehaul::torrentStateName(s.stats.state)
