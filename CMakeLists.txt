@@ -27,6 +27,7 @@ add_executable(wirehaul
     src/Downloader.cpp
     src/UdpTracker.cpp
     src/SessionManager.cpp
+    src/Seeder.hpp
 )
 target_include_directories(wirehaul PRIVATE include)
 target_link_libraries(wirehaul PRIVATE CURL::libcurl asio::asio)

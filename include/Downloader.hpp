@@ -12,6 +12,7 @@
 #include "Metainfo.hpp"
 #include "PeerWire.hpp"
 #include "Storage.hpp"
+#include "Seeder.hpp"
 
 namespace wirehaul {
 

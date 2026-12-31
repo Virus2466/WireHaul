@@ -38,9 +38,6 @@ fs::path pathFromUtf8(const std::string& s) {
     return fs::path(std::u8string(s.begin(), s.end()));
 }
 
-// On Windows NTFS, marking a newly created file sparse prevents fs::resize_file()
-// from synchronously zeroing gigabytes on startup. Best-effort: silently ignored
-// on filesystems that don't support sparse files (e.g. FAT32/exFAT).
 void markSparseIfSupported(const fs::path& path) {
 #ifdef _WIN32
     HANDLE handle = CreateFileW(
@@ -58,7 +55,7 @@ void markSparseIfSupported(const fs::path& path) {
     DeviceIoControl(handle, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &bytesReturned, nullptr);
     CloseHandle(handle);
 #else
-    (void)path; // POSIX filesystems (ext4, XFS, APFS, Btrfs) create sparse files on truncate automatically.
+    (void)path;
 #endif
 }
 
@@ -188,7 +185,6 @@ Storage::Storage(const MetaInfo& m, const fs::path& downloadDir)
     fullPaths_.reserve(files_.size());
     handles_.reserve(files_.size());
 
-    // Precompute validated paths and verify available free disk space.
     uint64_t needed = 0;
     for (const auto& f : files_) {
         fs::path full = resolveSafePath(f);
@@ -205,7 +201,6 @@ Storage::Storage(const MetaInfo& m, const fs::path& downloadDir)
             + " MB, only " + std::to_string(freeBytes / (1024 * 1024)) + " MB free");
     }
 
-    // Create target files (marked sparse on Windows) and resize to logical torrent size.
     for (size_t i = 0; i < files_.size(); ++i) {
         const fs::path& full = fullPaths_[i];
         fs::create_directories(full.parent_path());
@@ -230,7 +225,7 @@ Storage::Storage(const MetaInfo& m, const fs::path& downloadDir)
 Storage::~Storage() = default;
 
 // ============================================================================
-// Piece Read / Write
+// Piece & Block Read / Write
 // ============================================================================
 
 uint64_t Storage::pieceSize(uint32_t pieceIndex) const {
@@ -239,6 +234,31 @@ uint64_t Storage::pieceSize(uint32_t pieceIndex) const {
         throw std::runtime_error("no such piece");
     }
     return std::min(pieceLength_, totalLength_ - start);
+}
+
+void Storage::readRangeInto(uint64_t start, uint64_t length, std::vector<uint8_t>& out) const {
+    const bool batched = batchDepth_.load(std::memory_order_acquire) > 0;
+    out.resize(length);
+
+    for (const auto& s : splitIntoFileSpans(files_, start, length)) {
+        const fs::path& path = fullPaths_[s.fileIndex];
+        auto& h = *handles_[s.fileIndex];
+        std::lock_guard<std::mutex> lock(h.mutex);
+
+        if (batched) {
+            if (!h.open) {
+                h.stream.open(path, std::ios::in | std::ios::binary);
+                if (!h.stream) {
+                    throw std::runtime_error("cannot open file for reading: " + path.string());
+                }
+                h.open     = true;
+                h.writable = false;
+            }
+            readFromStream(h.stream, path, s.offsetInFile, out.data() + s.offsetInPiece, s.length);
+        } else {
+            readAt(path, s.offsetInFile, out.data() + s.offsetInPiece, s.length);
+        }
+    }
 }
 
 void Storage::writePiece(uint32_t pieceIndex, std::span<const uint8_t> data) {
@@ -275,31 +295,19 @@ void Storage::writePiece(uint32_t pieceIndex, std::span<const uint8_t> data) {
 }
 
 void Storage::readPieceInto(uint32_t pieceIndex, std::vector<uint8_t>& out) const {
-    const uint64_t size    = pieceSize(pieceIndex);
-    const uint64_t start   = uint64_t(pieceIndex) * pieceLength_;
-    const bool     batched = batchDepth_.load(std::memory_order_acquire) > 0;
+    const uint64_t size  = pieceSize(pieceIndex);
+    const uint64_t start = uint64_t(pieceIndex) * pieceLength_;
+    readRangeInto(start, size, out);
+}
 
-    out.resize(size);
-    for (const auto& s : splitIntoFileSpans(files_, start, size)) {
-        const fs::path& path = fullPaths_[s.fileIndex];
-        auto& h = *handles_[s.fileIndex];
-        std::lock_guard<std::mutex> lock(h.mutex);
-
-        if (batched) {
-            if (!h.open) {
-                // Open read-only so resume checks succeed even on read-only completed files.
-                h.stream.open(path, std::ios::in | std::ios::binary);
-                if (!h.stream) {
-                    throw std::runtime_error("cannot open file for reading: " + path.string());
-                }
-                h.open     = true;
-                h.writable = false;
-            }
-            readFromStream(h.stream, path, s.offsetInFile, out.data() + s.offsetInPiece, s.length);
-        } else {
-            readAt(path, s.offsetInFile, out.data() + s.offsetInPiece, s.length);
-        }
+void Storage::readBlockInto(uint32_t pieceIndex, uint32_t begin, uint32_t length,
+                            std::vector<uint8_t>& out) const {
+    const uint64_t pSize = pieceSize(pieceIndex);
+    if (uint64_t(begin) + uint64_t(length) > pSize) {
+        throw std::runtime_error("block range exceeds piece size");
     }
+    const uint64_t start = uint64_t(pieceIndex) * pieceLength_ + begin;
+    readRangeInto(start, length, out);
 }
 
 std::vector<uint8_t> Storage::readPiece(uint32_t pieceIndex) const {
