@@ -24,6 +24,7 @@ struct CliOptions {
     std::filesystem::path              downloadDir    = "downloads";
     size_t                             maxConnections = 60;
     uint16_t                           port           = 6881;
+    bool                               seed           = false;
     bool                               quiet          = false;
     bool                               showHelp       = false;
 };
@@ -35,6 +36,7 @@ void printUsage() {
         << "  -o, --output <dir>            download folder (default: downloads)\n"
         << "  -c, --max-connections <N>     shared global peer limit (default: 60)\n"
         << "  -p, --port <N>                listening/announced port (default: 6881)\n"
+        << "  -s, --seed                    keep seeding after download completes\n"
         << "  -q, --quiet                   hide per-tracker and per-peer log lines\n"
         << "  -h, --help                    show this help\n";
 }
@@ -48,6 +50,10 @@ bool parseArgs(int argc, char** argv, CliOptions& opts) {
         }
         if (arg == "-q" || arg == "--quiet") {
             opts.quiet = true;
+            continue;
+        }
+        if (arg == "-s" || arg == "--seed") {
+            opts.seed = true;
             continue;
         }
         if ((arg == "-o" || arg == "--output") && i + 1 < argc) {
@@ -126,8 +132,16 @@ int main(int argc, char** argv) {
         cfg.maxTotalConnections   = opts.maxConnections;
         cfg.maxConnectionsPerItem = std::min<size_t>(opts.maxConnections, 40);
         cfg.listenPort            = opts.port;
+        cfg.enableSeeding         = true;
+        cfg.seedAfterComplete     = opts.seed;
 
         wirehaul::SessionManager manager(cfg);
+        if (manager.listeningPort() > 0) {
+            std::cout << "listening for peers on port " << manager.listeningPort() << "\n";
+        } else if (!manager.seederError().empty()) {
+            std::cout << "note: inbound listener disabled (" << manager.seederError() << ")\n";
+        }
+
         for (const auto& file : opts.torrentFiles) {
             const size_t id = manager.addTorrent(file, opts.downloadDir);
             std::cout << "added #" << id << ": " << file.filename().string()
@@ -148,25 +162,31 @@ int main(int argc, char** argv) {
             }
 
             const auto snaps = manager.snapshots();
-            double   totalBps  = 0.0;
-            uint64_t totalDone = 0;
-            uint64_t totalSize = 0;
-            size_t   doneCount = 0;
-            int64_t  maxEta    = -1;
+            double   totalDnBps = 0.0;
+            double   totalUpBps = 0.0;
+            uint64_t totalDone  = 0;
+            uint64_t totalSize  = 0;
+            size_t   doneCount  = 0;
+            int64_t  maxEta     = -1;
 
             for (const auto& s : snaps) {
-                totalBps  += s.stats.downloadBps;
-                totalDone += s.stats.bytesDone;
-                totalSize += s.stats.totalBytes;
-                if (s.stats.state == wirehaul::TorrentState::Completed) ++doneCount;
+                totalDnBps += s.stats.downloadBps;
+                totalUpBps += s.stats.uploadBps;
+                totalDone  += s.stats.bytesDone;
+                totalSize  += s.stats.totalBytes;
+                if (s.stats.state == wirehaul::TorrentState::Completed ||
+                    s.stats.state == wirehaul::TorrentState::Seeding) {
+                    ++doneCount;
+                }
                 if (s.stats.etaSeconds > maxEta) maxEta = s.stats.etaSeconds;
             }
 
-            const double pct  = totalSize ? (100.0 * double(totalDone) / double(totalSize)) : 0.0;
-            const double mbps = totalBps / (1024.0 * 1024.0);
+            const double pct    = totalSize ? (100.0 * double(totalDone) / double(totalSize)) : 0.0;
+            const double dnMbps = totalDnBps / (1024.0 * 1024.0);
+            const double upMbps = totalUpBps / (1024.0 * 1024.0);
             std::cout << "\r[" << doneCount << '/' << snaps.size() << " done] "
                       << std::fixed << std::setprecision(1) << pct << "% | "
-                      << mbps << " MB/s | conns "
+                      << "DN " << dnMbps << " MB/s | UP " << upMbps << " MB/s | conns "
                       << manager.activeConnections() << '/' << manager.maxConnections()
                       << " | ETA " << formatEta(maxEta) << "   " << std::flush;
 
@@ -176,18 +196,18 @@ int main(int argc, char** argv) {
         manager.waitAll();
         std::cout << "\n";
 
-		if (!opts.quiet) {
-    		for (const auto& line : manager.takeAllLogs()) {
-        		std::cout << line << "\n";
-    		}		
-		}
+        if (!opts.quiet) {
+            for (const auto& line : manager.takeAllLogs()) {
+                std::cout << line << "\n";
+            }
+        }
 
         for (const auto& s : manager.snapshots()) {
             std::cout << "#" << s.id << " " << s.stats.name << ": "
                       << wirehaul::torrentStateName(s.stats.state)
                       << " (" << s.stats.piecesDone << '/' << s.stats.piecesTotal << " pieces)";
-            if (s.stats.state == wirehaul::TorrentState::Error) {
-                std::cout << " — " << s.stats.statusText;
+            if (!s.stats.statusText.empty()) {
+                std::cout << " - " << s.stats.statusText;
             }
             std::cout << "\n";
         }

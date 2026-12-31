@@ -23,11 +23,19 @@ std::string readWholeFile(const std::filesystem::path& path) {
 // ============================================================================
 
 SessionManager::SessionManager(SessionManagerConfig config)
-    : config_(config), limiter_(config.maxTotalConnections) {}
+    : config_(config), limiter_(config.maxTotalConnections) {
+    if (config_.enableSeeding) {
+        seeder_ = std::make_unique<Seeder>(config_.listenPort, &limiter_);
+        seeder_->start(); // non-fatal if port is already bound; downloads still proceed
+    }
+}
 
 SessionManager::~SessionManager() {
     stopAll();
     waitAll();
+    if (seeder_) {
+        seeder_->stop();
+    }
 }
 
 // ============================================================================
@@ -46,7 +54,8 @@ size_t SessionManager::addTorrent(MetaInfo meta, const std::filesystem::path& do
     auto storage = std::make_unique<Storage>(meta, downloadDir);
     const size_t perTorrentCap = std::min(config_.maxConnectionsPerItem, config_.maxTotalConnections);
     auto session = std::make_unique<TorrentSession>(
-        std::move(meta), *storage, perTorrentCap, &limiter_, config_.listenPort);
+        std::move(meta), *storage, perTorrentCap, &limiter_,
+        config_.listenPort, seeder_.get(), config_.seedAfterComplete);
 
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& e : entries_) {
@@ -97,7 +106,6 @@ void SessionManager::removeTorrent(size_t id) {
         removed = std::move(*it);
         entries_.erase(it);
     }
-    // Stop and join outside the lock so UI/CLI snapshots never block on teardown.
     if (removed && removed->session) {
         removed->session->requestStop();
         removed->session->wait();
@@ -112,7 +120,6 @@ void SessionManager::stopAll() {
 }
 
 void SessionManager::waitAll() {
-    // Entries are only erased by removeTorrent; join each session safely.
     std::vector<TorrentSession*> sessions;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -141,7 +148,8 @@ bool SessionManager::allCompleted() const {
     if (entries_.empty()) return false;
     return std::all_of(entries_.begin(), entries_.end(),
         [](const std::unique_ptr<Entry>& e) {
-            return e->session->snapshot().state == TorrentState::Completed;
+            const auto st = e->session->snapshot().state;
+            return st == TorrentState::Completed || st == TorrentState::Seeding;
         });
 }
 
@@ -159,7 +167,6 @@ std::vector<ManagedTorrentSnapshot> SessionManager::snapshots() const {
     }
     return out;
 }
-
 
 std::vector<std::string> SessionManager::takeAllLogs() {
     std::lock_guard<std::mutex> lock(mutex_);

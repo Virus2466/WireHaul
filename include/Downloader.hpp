@@ -11,8 +11,8 @@
 
 #include "Metainfo.hpp"
 #include "PeerWire.hpp"
-#include "Storage.hpp"
 #include "Seeder.hpp"
+#include "Storage.hpp"
 
 namespace wirehaul {
 
@@ -20,6 +20,7 @@ enum class TorrentState {
     Idle,
     Checking,
     Downloading,
+    Seeding,
     Paused,
     Completed,
     Error
@@ -34,28 +35,33 @@ struct TorrentStats {
     size_t       piecesTotal    = 0;
     uint64_t     bytesDone      = 0;
     uint64_t     totalBytes     = 0;
+    uint64_t     bytesUploaded  = 0;
     double       downloadBps    = 0.0;
+    double       uploadBps      = 0.0;
     int64_t      etaSeconds     = -1; // -1 = unknown
     size_t       activePeers    = 0;
+    size_t       uploadPeers    = 0;
     size_t       knownPeers     = 0;
     bool         usedFastResume = false;
     std::string  statusText;
 };
 
-// Self-contained, UI-ready torrent download controller.
-// Supports pause/resume, live stats snapshots, and an optional shared ConnectionLimiter.
+// Self-contained, UI-ready torrent controller.
+// Handles fast-resume/recheck, continuous swarm downloading, live background tracker
+// re-announcing, and optional seeding via a shared Seeder.
 class TorrentSession {
 public:
     TorrentSession(MetaInfo m, Storage& storage, size_t maxConnections = 50,
-                   ConnectionLimiter* globalLimiter = nullptr, uint16_t listenPort = 6881);
+                   ConnectionLimiter* globalLimiter = nullptr, uint16_t listenPort = 6881,
+                   Seeder* seeder = nullptr, bool seedAfterComplete = false);
     ~TorrentSession();
 
     TorrentSession(const TorrentSession&) = delete;
     TorrentSession& operator=(const TorrentSession&) = delete;
 
-    void start();       // starts or resumes on its worker thread
-    void requestStop(); // signals pause/stop cleanly
-    bool wait();        // joins worker thread; returns true if download completed
+    void start();
+    void requestStop();
+    bool wait();
 
     bool isRunning() const { return running_.load(std::memory_order_relaxed); }
     const MetaInfo& meta() const { return meta_; }
@@ -69,9 +75,11 @@ private:
 
     MetaInfo                meta_;
     Storage&                storage_;
-    size_t                  maxConnections_ = 50;
-    ConnectionLimiter*      globalLimiter_  = nullptr;
-    uint16_t                listenPort_     = 6881;
+    size_t                  maxConnections_    = 50;
+    ConnectionLimiter*      globalLimiter_     = nullptr;
+    uint16_t                listenPort_        = 6881;
+    Seeder*                 seeder_            = nullptr;
+    bool                    seedAfterComplete_ = false;
     std::atomic<bool>       stopRequested_{ false };
     std::atomic<bool>       running_{ false };
     std::atomic<bool>       completed_{ false };
